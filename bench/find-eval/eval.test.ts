@@ -2,6 +2,8 @@
 
 import { describe, expect, test } from "bun:test";
 import { FORMAT } from "../../src/kernel/store";
+import { ASK_SHORT_QUERIES, BLIND_CORPUS, BLIND_QUESTIONS } from "./ask-short-queries";
+import blindNumbers from "./blind-numbers.json";
 import { buildCorpus, ORACLE_HIDDEN_ATOMS, SIGN_IN_CANARY } from "./corpus";
 import { aggregateMetrics, mrrAtK, ndcgAtK, percentile, recallAtK } from "./metrics";
 import { CANARY_PROBES, EVAL_QUERIES, ORACLE_PROBES } from "./queries";
@@ -158,4 +160,74 @@ describe("find-eval runner (#235)", () => {
     expect(Math.abs(pg.english.overall.mrr10 - sqlite.english.overall.mrr10)).toBeLessThan(0.05);
     expect(Math.abs(pg.firstIn.mrr10 - sqlite.firstIn.mrr10)).toBeLessThan(0.05);
   }, 60_000);
+});
+
+describe("blind package-README evaluation manifest", () => {
+  test("pins 150 permissively licensed manifests without texts, 60 questions, 20 short ask queries, and recorded numbers", () => {
+    const allowedLicenses = new Set(["MIT", "ISC", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause"]);
+    const names = new Set<string>();
+    const files = new Set<string>();
+    let totalBytes = 0;
+
+    expect(BLIND_CORPUS.length).toBe(150);
+    for (const entry of BLIND_CORPUS) {
+      expect(names.has(entry.name)).toBe(false);
+      names.add(entry.name);
+      files.add(`${entry.name}.md`);
+      expect(allowedLicenses.has(entry.license)).toBe(true);
+      expect(entry.bytes).toBeGreaterThan(0);
+      expect(entry.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect("text" in entry).toBe(false);
+      expect("body" in entry).toBe(false);
+      totalBytes += entry.bytes;
+    }
+
+    const expectedKinds = ["words", "forms", "typo", "partial", "name", "meaning"] as const;
+    const ids = new Set<string>();
+    const nums = new Set<number>();
+    const counts = new Map<string, number>();
+
+    expect(BLIND_QUESTIONS.length).toBe(60);
+    for (const q of BLIND_QUESTIONS) {
+      expect(ids.has(q.id)).toBe(false);
+      expect(nums.has(q.num)).toBe(false);
+      ids.add(q.id);
+      nums.add(q.num);
+      expect(q.want.length).toBeGreaterThan(0);
+      for (const target of q.want) {
+        expect(files.has(target)).toBe(true);
+      }
+      counts.set(q.kind, (counts.get(q.kind) ?? 0) + 1);
+    }
+    for (const kind of expectedKinds) {
+      expect(counts.get(kind)).toBe(10);
+    }
+
+    const expectedShort = BLIND_QUESTIONS.filter(
+      (q): q is (typeof BLIND_QUESTIONS)[number] & { readonly kind: "words" | "forms" } =>
+        q.kind === "words" || q.kind === "forms",
+    ).map(({ id, kind, q, want }) => ({
+      id,
+      kind,
+      q,
+      want,
+    }));
+    expect(ASK_SHORT_QUERIES.length).toBe(20);
+    expect(ASK_SHORT_QUERIES.filter(q => q.kind === "words").length).toBe(10);
+    expect(ASK_SHORT_QUERIES.filter(q => q.kind === "forms").length).toBe(10);
+    expect(ASK_SHORT_QUERIES).toEqual(expectedShort);
+
+    expect(blindNumbers.corpus.documents).toBe(150);
+    expect(blindNumbers.corpus.total_bytes).toBe(totalBytes);
+    expect(blindNumbers.questions.total).toBe(60);
+    expect(blindNumbers.questions.short_ask).toBe(20);
+    expect(blindNumbers.lexical_find_as.total.n).toBe(60);
+    expect(blindNumbers.lexical_find_as.total.r1).toBeGreaterThan(0);
+    expect(blindNumbers.meaning_models.length).toBe(3);
+    expect(blindNumbers.self_calibration_24_pairs.length).toBe(5);
+    for (const row of blindNumbers.self_calibration_24_pairs) {
+      expect(Number.isFinite(row.sure_high)).toBe(true);
+      expect(Number.isFinite(row.sure_mid)).toBe(true);
+    }
+  });
 });

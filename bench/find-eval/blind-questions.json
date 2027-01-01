@@ -1,0 +1,544 @@
+[
+ {
+  "id": 1,
+  "kind": "words",
+  "q": "antivirus locked directory renaming",
+  "expect": [
+   "graceful-fs.md"
+  ],
+  "why": "lines 22-24: \"retries renaming a file for up to one second ... antivirus software has locked the directory\""
+ },
+ {
+  "id": 2,
+  "kind": "words",
+  "q": "refresh button 404 index.html",
+  "expect": [
+   "connect-history-api-fallback.md"
+  ],
+  "why": "Introduction: \"issues when the user hits the refresh button ... 404 - Not Found\""
+ },
+ {
+  "id": 3,
+  "kind": "words",
+  "q": "last weekday of month",
+  "expect": [
+   "cron-parser.md"
+  ],
+  "why": "line 46: \"LW | Last weekday of month\""
+ },
+ {
+  "id": 4,
+  "kind": "words",
+  "q": "uppercase characters not easily confused",
+  "expect": [
+   "crypto-random-string.md"
+  ],
+  "why": "line 80: \"contains only uppercase characters that are not easily confused\""
+ },
+ {
+  "id": 5,
+  "kind": "words",
+  "q": "committish raw url tarball",
+  "expect": [
+   "hosted-git-info.md"
+  ],
+  "why": "lines 59, 74-79, 115: noCommittish, info.file, info.tarball"
+ },
+ {
+  "id": 6,
+  "kind": "words",
+  "q": "save authentication state reuse tests",
+  "expect": [
+   "playwright.md"
+  ],
+  "why": "line 78: \"Save authentication state once and reuse it across tests\""
+ },
+ {
+  "id": 7,
+  "kind": "words",
+  "q": "icons meteorjs gatsbyjs",
+  "expect": [
+   "react-icons.md"
+  ],
+  "why": "line 38: installation for meteorjs, gatsbyjs; @react-icons/all-files"
+ },
+ {
+  "id": 8,
+  "kind": "words",
+  "q": "log uncaught promise rejections",
+  "expect": [
+   "winston.md"
+  ],
+  "why": "Rejections section: \"catch and log unhandledRejection events\"; rejectionHandlers"
+ },
+ {
+  "id": 9,
+  "kind": "words",
+  "q": "scoped css babel Next.js",
+  "expect": [
+   "styled-jsx.md"
+  ],
+  "why": "line 128: \"Next.js automatically configures styled-jsx with babel or swc\""
+ },
+ {
+  "id": 10,
+  "kind": "words",
+  "q": "vertex index buffers compression",
+  "expect": [
+   "meshoptimizer.md"
+  ],
+  "why": "lines 18, 52: compression of attribute and index buffers"
+ },
+ {
+  "id": 11,
+  "kind": "forms",
+  "q": "protecting a login from brute force attack by limiting attempts",
+  "expect": [
+   "rate-limiter-flexible.md"
+  ],
+  "why": "line 13: \"limits the number of events and protects from DoS and brute force attacks\""
+ },
+ {
+  "id": 12,
+  "kind": "forms",
+  "q": "deletes an icon when it is dropped outside of the dock",
+  "expect": [
+   "dockbar.md"
+  ],
+  "why": "line 147: \"allow-drag-delete if dropping an item outside the dock should emit a delete event\""
+ },
+ {
+  "id": 13,
+  "kind": "forms",
+  "q": "directories where applications keep caches and configs",
+  "expect": [
+   "xdg-app-paths.md"
+  ],
+  "why": "line 12: \"application-specific (and cross-platform) paths for storing things like cache, config, data\""
+ },
+ {
+  "id": 14,
+  "kind": "forms",
+  "q": "translations of json schema validation messages",
+  "expect": [
+   "ajv-i18n.md"
+  ],
+  "why": "line 3: \"Internationalised error messages for Ajv ... JSON validator for JSON Schema\"; locale table"
+ },
+ {
+  "id": 15,
+  "kind": "forms",
+  "q": "extracting password protected zips",
+  "expect": [
+   "unzipper.md"
+  ],
+  "why": "line 32: \"If the file is encrypted you will have to supply a password to decrypt\"; directory.extract"
+ },
+ {
+  "id": 16,
+  "kind": "forms",
+  "q": "finding a pattern in markdown and replacing it by a link node",
+  "expect": [
+   "mdast-util-find-and-replace.md"
+  ],
+  "why": "lines 37-44: \"find patterns (string, RegExp) in text and replace them with nodes\"; mentions to links"
+ },
+ {
+  "id": 17,
+  "kind": "forms",
+  "q": "registering own css combinators",
+  "expect": [
+   "nwsapi.md"
+  ],
+  "why": "line 105: \"Registers a new symbol and its matching resolver in the combinators table\""
+ },
+ {
+  "id": 18,
+  "kind": "forms",
+  "q": "combine several file streams, emitting one after the other",
+  "expect": [
+   "combined-stream.md"
+  ],
+  "why": "line 3: \"A stream that emits multiple other streams one after another\""
+ },
+ {
+  "id": 19,
+  "kind": "forms",
+  "q": "limiting redirects and sizes of responses",
+  "expect": [
+   "node-fetch.md"
+  ],
+  "why": "line 93: \"redirect limit, response size limit\"; lines 525, 527 follow/size"
+ },
+ {
+  "id": 20,
+  "kind": "forms",
+  "q": "removing ranges of unicode code points from a character set",
+  "expect": [
+   "regenerate.md"
+  ],
+  "why": "line 148: \"Removes a range of code points from start to end (inclusive) from the set\""
+ },
+ {
+  "id": 21,
+  "kind": "typo",
+  "q": "aws client exponentail backoff",
+  "expect": [
+   "aws4fetch.md"
+  ],
+  "why": "line 9: \"requests with an exponential backoff with full jitter\""
+ },
+ {
+  "id": 22,
+  "kind": "typo",
+  "q": "parse langauge tag region script",
+  "expect": [
+   "bcp-47.md"
+  ],
+  "why": "line 42: \"parse BCP 47 language tags to objects\"; region/script fields"
+ },
+ {
+  "id": 23,
+  "kind": "typo",
+  "q": "known proccess signals description",
+  "expect": [
+   "human-signals.md"
+  ],
+  "why": "line 9: \"a map of known process signals with some information about each signal\""
+ },
+ {
+  "id": 24,
+  "kind": "typo",
+  "q": "cache least recenty used items",
+  "expect": [
+   "lru-cache.md"
+  ],
+  "why": "line 3: \"A cache object that deletes the least-recently-used items\""
+ },
+ {
+  "id": 25,
+  "kind": "typo",
+  "q": "httpOnly sameSite cookie objects from respnse",
+  "expect": [
+   "set-cookie-parser.md"
+  ],
+  "why": "lines 13-38: parses set-cookie headers from a response into cookie objects"
+ },
+ {
+  "id": 26,
+  "kind": "typo",
+  "q": "indexeddb upgarde schema oldVersion",
+  "expect": [
+   "idb.md"
+  ],
+  "why": "line 101: \"upgrade (optional) ... Use it to specify the schema for the database\""
+ },
+ {
+  "id": 27,
+  "kind": "typo",
+  "q": "powershel executable path linux",
+  "expect": [
+   "wsl-utils.md"
+  ],
+  "why": "line 36: \"Get the PowerShell executable path in WSL environment\""
+ },
+ {
+  "id": 28,
+  "kind": "typo",
+  "q": "custom validater should return an Error object",
+  "expect": [
+   "prop-types.md"
+  ],
+  "why": "\"You can also specify a custom validator. It should return an Error object if the validation fails.\""
+ },
+ {
+  "id": 29,
+  "kind": "typo",
+  "q": "kuberntes custom resource definitions validation",
+  "expect": [
+   "yaml-language-server.md"
+  ],
+  "why": "yaml.kubernetesCRDStore.enable: \"validation of Kubernetes custom resources using schemas from well-known Custom Resource Definitions\""
+ },
+ {
+  "id": 30,
+  "kind": "typo",
+  "q": "verify plain javascript object is a valid mesage",
+  "expect": [
+   "protobufjs.md"
+  ],
+  "why": "Message.verify: \"verifies that a plain JavaScript object satisfies the requirements of a valid message\""
+ },
+ {
+  "id": 31,
+  "kind": "partial",
+  "q": "getRawB",
+  "expect": [
+   "raw-body.md"
+  ],
+  "why": "line 40: getRawBody(stream, [options], [callback])"
+ },
+ {
+  "id": 32,
+  "kind": "partial",
+  "q": "writeStringN",
+  "expect": [
+   "smart-buffer.md"
+  ],
+  "why": "line 72: packet.writeStringNT(username)"
+ },
+ {
+  "id": 33,
+  "kind": "partial",
+  "q": "typescript legacy experimentalDecor",
+  "expect": [
+   "reflect-metadata.md"
+  ],
+  "why": "line 6: \"TypeScript's legacy --experimentalDecorators option\""
+ },
+ {
+  "id": 34,
+  "kind": "partial",
+  "q": "lastInclusiveDesc",
+  "expect": [
+   "symbol-tree.md"
+  ],
+  "why": "line 89: .lastInclusiveDescendant(object)"
+ },
+ {
+  "id": 35,
+  "kind": "partial",
+  "q": "router strictTrailingS",
+  "expect": [
+   "radix3.md"
+  ],
+  "why": "line 94: strictTrailingSlash option"
+ },
+ {
+  "id": 36,
+  "kind": "partial",
+  "q": "unknown option treated as ordinary command-arg",
+  "expect": [
+   "commander.md"
+  ],
+  "why": "\"To have an unknown option treated as an ordinary command-argument ... use .allowUnknownOption()\""
+ },
+ {
+  "id": 37,
+  "kind": "partial",
+  "q": "modulesFromF",
+  "expect": [
+   "webpack-node-externals.md"
+  ],
+  "why": "line 72: options.modulesFromFile"
+ },
+ {
+  "id": 38,
+  "kind": "partial",
+  "q": "apply a batch of mutations withMut",
+  "expect": [
+   "immutable.md"
+  ],
+  "why": "Batching Mutations: \"apply a batch of mutations in a performant manner by using withMutations\""
+ },
+ {
+  "id": 39,
+  "kind": "partial",
+  "q": "verify integrity of downloaded package gp",
+  "expect": [
+   "mongodb.md"
+  ],
+  "why": "lines 42-45: \"To verify the integrity of the downloaded package ... gpg --verify\""
+ },
+ {
+  "id": 40,
+  "kind": "partial",
+  "q": "resolvePathA",
+  "expect": [
+   "get-tsconfig.md"
+  ],
+  "why": "line 49: resolvePathAlias(tsconfig, '@/utils/helper')"
+ },
+ {
+  "id": 41,
+  "kind": "name",
+  "q": "electron to chromium",
+  "expect": [
+   "electron-to-chromium.md"
+  ],
+  "why": "document name"
+ },
+ {
+  "id": 42,
+  "kind": "name",
+  "q": "FNV1a 64",
+  "expect": [
+   "fnv1a-64.md"
+  ],
+  "why": "document name"
+ },
+ {
+  "id": 43,
+  "kind": "name",
+  "q": "webpack sources",
+  "expect": [
+   "webpack-sources.md"
+  ],
+  "why": "document name"
+ },
+ {
+  "id": 44,
+  "kind": "name",
+  "q": "Acorn Walk",
+  "expect": [
+   "acorn-walk.md"
+  ],
+  "why": "document name"
+ },
+ {
+  "id": 45,
+  "kind": "name",
+  "q": "eslint visitor keys",
+  "expect": [
+   "eslint-visitor-keys.md"
+  ],
+  "why": "document name"
+ },
+ {
+  "id": 46,
+  "kind": "name",
+  "q": "bpmn properties panel",
+  "expect": [
+   "bpmn-js-properties-panel.md"
+  ],
+  "why": "part of the document name"
+ },
+ {
+  "id": 47,
+  "kind": "name",
+  "q": "isPrimitive",
+  "expect": [
+   "is-primitive.md"
+  ],
+  "why": "document name in camel case"
+ },
+ {
+  "id": 48,
+  "kind": "name",
+  "q": "google logging",
+  "expect": [
+   "google-logging-utils.md"
+  ],
+  "why": "part of the document name"
+ },
+ {
+  "id": 49,
+  "kind": "name",
+  "q": "rollup postcss",
+  "expect": [
+   "rollup-plugin-postcss.md"
+  ],
+  "why": "part of the document name"
+ },
+ {
+  "id": 50,
+  "kind": "name",
+  "q": "micromark gfm footnote",
+  "expect": [
+   "micromark-extension-gfm-footnote.md"
+  ],
+  "why": "part of the document name; no other footnote package in the set"
+ },
+ {
+  "id": 51,
+  "kind": "meaning",
+  "q": "I look the user up in the database before I touch the upload, and by then the first pieces of it have already gone by. How can I hold on to them until I am done?",
+  "expect": [
+   "delayed-stream.md"
+  ],
+  "why": "line 3: \"Buffers events from a stream until you are ready to handle them.\""
+ },
+ {
+  "id": 52,
+  "kind": "meaning",
+  "q": "When people walk through a long dropdown with the arrow keys, how do I work out how far the list has to shift so the highlighted row is not cut off?",
+  "expect": [
+   "compute-scroll-into-view.md"
+  ],
+  "why": "line 8: compute where (if needed) elements should scroll"
+ },
+ {
+  "id": 53,
+  "kind": "meaning",
+  "q": "Starting somewhere deep in a project, how do I climb up one folder at a time until I reach the one that holds a certain file?",
+  "expect": [
+   "escalade.md"
+  ],
+  "why": "lines 3-8: ascend parent directories until the callback returns a truthy value"
+ },
+ {
+  "id": 54,
+  "kind": "meaning",
+  "q": "How do I tell visitors that a download weighs about one and a half megs instead of showing them a long row of digits?",
+  "expect": [
+   "pretty-bytes.md"
+  ],
+  "why": "line 3: \"Convert bytes to a human readable string\""
+ },
+ {
+  "id": 55,
+  "kind": "meaning",
+  "q": "Every part of my program builds the other parts it needs by itself, so I cannot swap in a fake one when testing. What could wire them together for me?",
+  "expect": [
+   "didi.md"
+  ],
+  "why": "line 10: dependency injection / inversion of control; line 109: re-declare a component for testing"
+ },
+ {
+  "id": 56,
+  "kind": "meaning",
+  "q": "Someone typed something odd into our guestbook. How do I find out if it could do harm once we show it to others or look up records with it?",
+  "expect": [
+   "is-unsafe.md"
+  ],
+  "why": "line 3: \"detecting unsafe strings across HTML, XML, SVG, SQL ...\"; line 16"
+ },
+ {
+  "id": 57,
+  "kind": "meaning",
+  "q": "Given a full web address, how do I get only the part the company actually bought, also for British sites with their two-piece endings?",
+  "expect": [
+   "tldts.md"
+  ],
+  "why": "line 3: extract domains and public suffixes from URLs; getDomain('foo.google.co.uk') returns google.co.uk"
+ },
+ {
+  "id": 58,
+  "kind": "meaning",
+  "q": "Two of my secret settings are identical. Can I write it down once and have the second one follow the first?",
+  "expect": [
+   "dotenv-expand.md"
+  ],
+  "why": "lines 44-45: PASSWORD=\"s1mpl3\", DB_PASS=$PASSWORD"
+ },
+ {
+  "id": 59,
+  "kind": "meaning",
+  "q": "My small server hands out pictures but the browser treats them as plain text. How do I find out from the ending of the file what I should announce?",
+  "expect": [
+   "mime-types.md",
+   "mrmime.md"
+  ],
+  "why": "mime-types line 60: \"Lookup the content-type associated with a file\"; mrmime line 24: MIME type from an extension or filename"
+ },
+ {
+  "id": 60,
+  "kind": "meaning",
+  "q": "Our code checker keeps complaining about spacing that the automatic formatter has just put there. How do I stop the two from fighting?",
+  "expect": [
+   "eslint-config-prettier.md",
+   "eslint-plugin-prettier.md"
+  ],
+  "why": "eslint-config-prettier line 3: \"Turns off all rules that are unnecessary or might conflict with Prettier\"; eslint-plugin-prettier lines 61, 79: recommended config turns the conflicting rules off"
+ }
+]
