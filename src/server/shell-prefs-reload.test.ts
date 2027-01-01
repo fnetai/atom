@@ -250,7 +250,7 @@ async function waitFrame(p: Page, readyExpr: string, label: string): Promise<voi
   throw new Error(`Frame did not satisfy ${readyExpr} for ${label} (${last}, text=${JSON.stringify(frameText)})`);
 }
 
-describe("prefs reload persistence (Chrome E2E with 300 ms held PUT)", () => {
+describe.skipIf(chrome === null)("prefs reload persistence (Chrome E2E with 300 ms held PUT)", () => {
   let atom: Started;
   let proxy: ReturnType<typeof Bun.serve>;
   let page: Page | null = null;
@@ -335,7 +335,7 @@ describe("prefs reload persistence (Chrome E2E with 300 ms held PUT)", () => {
     })()`);
     expect(await clickWhen(page, `document.querySelector('.sign-in button[type="submit"]')`)).toBe(true);
     expect(await page.until(`document.querySelector(".sign-in") === null`, 5000)).toBe(true);
-  });
+  }, 60_000);
 
   afterAll(async () => {
     await page?.close();

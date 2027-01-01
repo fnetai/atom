@@ -25,9 +25,6 @@ const VALID_ORDER_DIR = new Set<string>(["asc", "desc"]);
 export const DEFAULT_ATOMS_VIEW: AtomsViewMode = "explorer";
 export const DEFAULT_ATOMS_ORDER: AtomsOrder = { by: "name", dir: "asc" };
 export const PREFS_PENDING_KEY = "atom.prefs.pending";
-export const PREFS_PENDING_TTL_MS = 10_000;
-
-const KERNEL_ID = /^[0-9A-Za-z]{12}$/;
 
 function parseView(v: unknown): AtomsViewMode {
   return typeof v === "string" && VALID_VIEWS.has(v) ? (v as AtomsViewMode) : DEFAULT_ATOMS_VIEW;
@@ -42,7 +39,7 @@ function parseOrder(v: unknown): AtomsOrder {
   return { ...DEFAULT_ATOMS_ORDER };
 }
 
-interface PrefsPayload {
+export interface PrefsPayload {
   show_system_atoms?: boolean;
   show_properties?: boolean;
   atoms_view?: AtomsViewMode;
@@ -50,105 +47,16 @@ interface PrefsPayload {
   error?: string;
 }
 
-type PrefsPatch = Partial<{ show_properties: boolean; atoms_view: AtomsViewMode; atoms_order: AtomsOrder }>;
+export type PrefsPatch = Partial<{ show_properties: boolean; atoms_view: AtomsViewMode; atoms_order: AtomsOrder }>;
 
-function sanitizePrefsPatch(raw: unknown): PrefsPatch | null {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
-  const obj = raw as Record<string, unknown>;
-  const out: PrefsPatch = {};
-  let hasAny = false;
-  if (typeof obj.show_properties === "boolean") {
-    out.show_properties = obj.show_properties;
-    hasAny = true;
-  }
-  if (typeof obj.atoms_view === "string" && VALID_VIEWS.has(obj.atoms_view)) {
-    out.atoms_view = obj.atoms_view as AtomsViewMode;
-    hasAny = true;
-  }
-  if (typeof obj.atoms_order === "object" && obj.atoms_order !== null && !Array.isArray(obj.atoms_order)) {
-    const order = obj.atoms_order as Record<string, unknown>;
-    if (
-      typeof order.by === "string" &&
-      VALID_ORDER_BY.has(order.by) &&
-      typeof order.dir === "string" &&
-      VALID_ORDER_DIR.has(order.dir)
-    ) {
-      out.atoms_order = { by: order.by as AtomsOrderBy, dir: order.dir as AtomsOrderDir };
-      hasAny = true;
-    }
-  }
-  return hasAny ? out : null;
-}
-
-function clearPendingPrefs(): void {
-  try {
-    sessionStorage.removeItem(PREFS_PENDING_KEY);
-  } catch {
-    // Storage unavailable.
-  }
-}
-
-function writePendingPrefs(who: string, patch: PrefsPatch, at = Date.now()): void {
-  if (!KERNEL_ID.test(who) || !Number.isFinite(at)) {
-    clearPendingPrefs();
-    return;
-  }
-  const clean = sanitizePrefsPatch(patch);
-  if (clean === null) {
-    clearPendingPrefs();
-    return;
-  }
-  try {
-    sessionStorage.setItem(PREFS_PENDING_KEY, JSON.stringify({ who, at, patch: clean }));
-  } catch {
-    // Storage unavailable.
-  }
-}
-
-function readPendingEntry(who: string | null): { at: number; patch: PrefsPatch } | null {
-  try {
-    const raw = sessionStorage.getItem(PREFS_PENDING_KEY);
-    if (raw === null) return null;
-    if (who === null || !KERNEL_ID.test(who)) {
-      clearPendingPrefs();
-      return null;
-    }
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      clearPendingPrefs();
-      return null;
-    }
-    const obj = parsed as Record<string, unknown>;
-    if (obj.who !== who || typeof obj.at !== "number" || !Number.isFinite(obj.at)) {
-      clearPendingPrefs();
-      return null;
-    }
-    const now = Date.now();
-    // Expired or clock moved backwards: drop pending prefs so server wins.
-    if (now < obj.at || now - obj.at > PREFS_PENDING_TTL_MS) {
-      clearPendingPrefs();
-      return null;
-    }
-    const patch = sanitizePrefsPatch(obj.patch);
-    if (patch === null) {
-      clearPendingPrefs();
-      return null;
-    }
-    return { at: obj.at, patch };
-  } catch {
-    clearPendingPrefs();
-    return null;
-  }
-}
-
-function dropPendingKeys(keys: readonly (keyof PrefsPatch)[]): void {
-  const who = me.value?.id ?? null;
-  const current = readPendingEntry(who);
-  if (current === null || who === null) return;
-  const next: PrefsPatch = { ...current.patch };
-  for (const k of keys) delete next[k];
-  writePendingPrefs(who, next, current.at);
-}
+let pendingMod: typeof import("./prefs-pending") | null = null;
+const hasPending = (): boolean => { try { return sessionStorage.getItem(PREFS_PENDING_KEY) !== null; } catch { return false; } };
+const loadPM = () => pendingMod ? Promise.resolve(pendingMod) : import("./prefs-pending").then(m => (pendingMod = m)).catch(() => null);
+const dropPending = (k: keyof PrefsPatch): void => {
+  if (!hasPending()) return;
+  if (pendingMod) pendingMod.dropPendingKey(me.value?.id ?? null, k);
+  else void loadPM().then(m => m?.dropPendingKey(me.value?.id ?? null, k));
+};
 
 /** FL2: whether the `System` section is shown in Atoms (default false). */
 export const showSystemAtoms = signal(false);
@@ -178,7 +86,7 @@ let inFlightBody: PrefsPatch | null = null;
 let inFlightAbort: AbortController | null = null;
 
 onSignOutClean(() => {
-  clearPendingPrefs();
+  try { sessionStorage.removeItem(PREFS_PENDING_KEY); } catch {}
   gen++;
   propSeq = 0;
   propVer = 0;
@@ -210,65 +118,18 @@ export function isSeedRoot(atom: { urn?: string | null } | undefined): boolean {
   return atom?.urn !== undefined && atom.urn !== null && SEED_ROOTS.includes(atom.urn);
 }
 
-function applyPrefsData(data: PrefsPayload, startPropVer?: number): void {
-  const who = me.value?.id ?? null;
-  const entry = readPendingEntry(who);
-  const pending = entry?.patch ?? null;
-  const remaining: PrefsPatch = {};
-  let hasRemaining = false;
-
-  showSystemAtoms.value = data.show_system_atoms === true;
-
-  if (startPropVer === undefined || propVer === startPropVer) {
-    if (typeof data.show_properties === "boolean") serverShowProperties = data.show_properties;
-    if (pending?.show_properties !== undefined) {
-      if (data.show_properties === pending.show_properties) {
-        if (propSeq === 0) showProperties.value = data.show_properties;
-      } else {
-        remaining.show_properties = pending.show_properties;
-        hasRemaining = true;
-        if (propSeq === 0) showProperties.value = pending.show_properties;
-      }
-    } else if (typeof data.show_properties === "boolean" && propSeq === 0) {
-      showProperties.value = data.show_properties;
-    }
-  } else if (pending?.show_properties !== undefined) {
-    remaining.show_properties = pending.show_properties;
-    hasRemaining = true;
-  }
-
-  // A local view or order choice wins over server GET or show_system_atoms PUT answers until reload or sign-out.
-  const serverView = parseView(data.atoms_view);
-  if (pending?.atoms_view !== undefined) {
-    if (serverView === pending.atoms_view) {
-      if (viewSeq === 0) atomsView.value = serverView;
-    } else {
-      remaining.atoms_view = pending.atoms_view;
-      hasRemaining = true;
-      if (viewSeq === 0) atomsView.value = pending.atoms_view;
-    }
-  } else if (viewSeq === 0) {
-    atomsView.value = serverView;
-  }
-
-  const serverOrder = parseOrder(data.atoms_order);
-  if (pending?.atoms_order !== undefined) {
-    if (serverOrder.by === pending.atoms_order.by && serverOrder.dir === pending.atoms_order.dir) {
-      if (orderSeq === 0) atomsOrder.value = serverOrder;
-    } else {
-      remaining.atoms_order = pending.atoms_order;
-      hasRemaining = true;
-      if (orderSeq === 0) atomsOrder.value = { by: pending.atoms_order.by, dir: pending.atoms_order.dir };
-    }
-  } else if (orderSeq === 0) {
-    atomsOrder.value = serverOrder;
-  }
-
-  if (entry !== null) {
-    if (hasRemaining && who !== null) writePendingPrefs(who, remaining, entry.at);
-    else clearPendingPrefs();
-  }
-
+function applyPrefsData(d: PrefsPayload, startPropVer?: number): void {
+  showSystemAtoms.value = d.show_system_atoms === true;
+  const ok = startPropVer === undefined || propVer === startPropVer;
+  const dp = typeof d.show_properties === "boolean" ? d.show_properties : undefined;
+  if (ok && dp !== undefined) serverShowProperties = dp;
+  const v = parseView(d.atoms_view);
+  const o = parseOrder(d.atoms_order);
+  const m = pendingMod && hasPending() ? pendingMod.reconcilePendingPrefs(me.value?.id ?? null, d, ok, v, o, serverShowProperties) : null;
+  const sp = m ? m.showProperties : ok ? dp : undefined;
+  if (sp !== undefined && propSeq === 0) showProperties.value = sp;
+  if (viewSeq === 0) atomsView.value = m ? m.atomsView : v;
+  if (orderSeq === 0) atomsOrder.value = m ? m.atomsOrder : o;
   prefsLoaded.value = true;
   prefsError.value = "";
 }
@@ -284,6 +145,10 @@ export async function ensurePrefs(passive = false): Promise<boolean> {
     const res = await api<PrefsPayload>("/api/v1/me/prefs", { passive: true });
     if (gen !== now) return false;
     if (res.ok && res.data !== null) {
+      if (!pendingMod && hasPending()) {
+        await loadPM();
+        if (gen !== now) return false;
+      }
       applyPrefsData(res.data, startPropVer);
     }
     return showSystemAtoms.value;
@@ -357,8 +222,7 @@ function enqueuePrefsPatch(patch: PrefsPatch, now: number): Promise<boolean> {
 function flushPendingPrefsOnUnload(): void {
   if (me.value === null || (inFlightBody === null && pendingPatch === null)) return;
   const body = { ...inFlightBody, ...pendingPatch };
-  const existing = readPendingEntry(me.value.id);
-  writePendingPrefs(me.value.id, existing !== null ? { ...existing.patch, ...body } : body, Date.now());
+  try { sessionStorage.setItem(PREFS_PENDING_KEY, JSON.stringify({ who: me.value.id, at: Date.now(), patch: { ...pendingMod?.readPendingEntry(me.value.id)?.patch, ...body } })); } catch {}
   if (body.show_properties !== undefined) {
     propSeq = 0;
     propVer++;
@@ -378,7 +242,7 @@ if (typeof window !== "undefined") {
 export function setShowProperties(next: boolean): void {
   if (me.value === null) return;
   if (showProperties.value === next) return;
-  dropPendingKeys(["show_properties"]);
+  dropPending("show_properties");
   const now = gen;
   propSeq++;
   propVer++;
@@ -390,7 +254,7 @@ export function setShowProperties(next: boolean): void {
 export async function setAtomsView(next: AtomsViewMode): Promise<boolean> {
   if (me.value === null || !sideBar.value) return false;
   if (atomsView.value === next) return true;
-  dropPendingKeys(["atoms_view"]);
+  dropPending("atoms_view");
   const now = gen;
   viewSeq++;
   atomsView.value = next;
@@ -400,7 +264,7 @@ export async function setAtomsView(next: AtomsViewMode): Promise<boolean> {
 /** Persists `atoms_order` via serialized partial `PUT /api/v1/me/prefs` across all folders. */
 export async function setAtomsOrder(next: AtomsOrder): Promise<boolean> {
   if (me.value === null) return false;
-  dropPendingKeys(["atoms_order"]);
+  dropPending("atoms_order");
   const now = gen;
   orderSeq++;
   atomsOrder.value = { by: next.by, dir: next.dir };
