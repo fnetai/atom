@@ -85,6 +85,36 @@ export interface VecQuestionRequest {
   readonly signal?: AbortSignal;
 }
 
+export type VecEmbedQuestionResult =
+  | {
+      readonly ok: true;
+      readonly gen: number;
+      readonly modelId: string;
+      readonly calibrated: boolean;
+      readonly sureHigh: number | null;
+      readonly sureMid: number | null;
+      readonly qVec: { readonly values: Int8Array; readonly scale: number };
+      readonly vectorScan: VecBackendName;
+    }
+  | {
+      readonly ok: false;
+      readonly meaning: "off" | "unavailable";
+      readonly gen: number;
+    };
+
+export type VecSyncAndScanResult =
+  | {
+      readonly ok: true;
+      readonly gen: number;
+      readonly hits: readonly VectorHit[];
+      readonly lastSeq: number;
+    }
+  | {
+      readonly ok: false;
+      readonly meaning: "off" | "unavailable";
+      readonly gen: number;
+    };
+
 export type VecMeaningSearchResult =
   | {
       readonly ok: true;
@@ -167,6 +197,15 @@ export interface VecRuntime {
   publicStatus(): Promise<VecPublicStatus>;
   /** Admin Settings status snapshot (rate-limited for queue counts and disk bytes). */
   adminStatus(nowMs?: number): Promise<VecAdminStatus>;
+  /** Embeds a question outside any DB lock/tx (`SM6`). */
+  embedQuestion(req: VecQuestionRequest): Promise<VecEmbedQuestionResult>;
+  /** Catches up `VecSync` and scans `VectorIndex` with 3-point `gen` verification (`SM9`, `SM10`). */
+  syncAndScan(
+    qVec: { readonly values: Int8Array; readonly scale: number },
+    expectedGen: number,
+    limit: number,
+    allowedAtomIds?: ReadonlySet<string>,
+  ): Promise<VecSyncAndScanResult>;
   /** Interactive question path (embed -> quantize -> scan); holds zero DB locks across network waits. */
   searchMeaning(req: VecQuestionRequest): Promise<VecMeaningSearchResult>;
   /** Active scanner backend after lazy load, or `null` while off (never triggers `dlopen`). */
@@ -183,6 +222,7 @@ const DEFAULT_ADMIN_RECOVERY_WAIT_MS = 2_000;
 const DEFAULT_STATS_CACHE_MS = 5_000;
 const DEFAULT_ASK_LIMIT = 20;
 const MAX_ASK_LIMIT = 200;
+const MAX_SCAN_LIMIT = 1_000;
 const NEARLY_FULL_RATIO = 0.8;
 
 function backendDetailOf(id: number): VecBackendDetail {
@@ -719,7 +759,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
         vectorScanDetail: isOff ? null : (activeScannerInfo?.detail ?? null),
       };
     },
-    async searchMeaning(req: VecQuestionRequest): Promise<VecMeaningSearchResult> {
+    async embedQuestion(req: VecQuestionRequest): Promise<VecEmbedQuestionResult> {
       const currentGen = filler.activeGen ?? sync.status().gen;
       if (stopped) return { ok: false, meaning: "unavailable", gen: currentGen };
       const state = filler.state;
@@ -870,50 +910,14 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
         // Question succeeded — clear any stale failure cooldown.
         lastQuestionFailAtMs = -Infinity;
 
-        const syncRes = await sync.sync();
-        if (stopped || linked.controller.signal.aborted) {
-          const afterMeta = await kernel.vecMeta().catch(() => null);
-          return {
-            ok: false,
-            meaning: afterMeta?.model === null ? "off" : "unavailable",
-            gen: afterMeta?.gen ?? meta.gen,
-          };
-        }
-        if (!syncRes.ok) {
-          return { ok: false, meaning: "unavailable", gen: meta.gen };
-        }
-        if (syncRes.state === "off" || syncRes.index === null) {
-          return { ok: false, meaning: "off", gen: meta.gen };
-        }
-        // Never search a newer generation's index with a query embedded for an older generation.
-        if (syncRes.index.gen !== meta.gen) {
-          return { ok: false, meaning: "unavailable", gen: syncRes.index.gen };
-        }
-
-        const qVec = quantizeInt8(embedRes.vectors[0]!);
-        const limit = Math.min(Math.max(1, Math.floor(req.limit ?? DEFAULT_ASK_LIMIT)), MAX_ASK_LIMIT);
-        const scanned = await syncRes.index.searchAsync(qVec.values, qVec.scale, limit, req.allowedAtomIds);
-        if (!scanned.ok) {
-          return {
-            ok: false,
-            meaning: "unavailable",
-            gen: syncRes.index.gen,
-          };
-        }
-        if (syncRes.index.gen !== meta.gen) {
-          return { ok: false, meaning: "unavailable", gen: syncRes.index.gen };
-        }
-
-        const meaning: "on" | "catching_up" = filler.state === "preparing" ? "catching_up" : "on";
         return {
           ok: true,
-          meaning,
-          gen: syncRes.index.gen,
+          gen: meta.gen,
           modelId: meta.model.model_id,
           calibrated: meta.model.calibrated,
           sureHigh: meta.model.sure_high,
           sureMid: meta.model.sure_mid,
-          hits: scanned.hits,
+          qVec: quantizeInt8(embedRes.vectors[0]!),
           vectorScan: activeScannerInfo?.backend ?? "TypeScript",
         };
       } finally {
@@ -921,6 +925,67 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
         linked.dispose();
         void linked.timedOut;
       }
+    },
+    async syncAndScan(
+      qVec: { readonly values: Int8Array; readonly scale: number },
+      expectedGen: number,
+      limit: number,
+      allowedAtomIds?: ReadonlySet<string>,
+    ): Promise<VecSyncAndScanResult> {
+      if (stopped) return { ok: false, meaning: "unavailable", gen: expectedGen };
+      const syncRes = await sync.sync();
+      if (stopped) {
+        const afterMeta = await kernel.vecMeta().catch(() => null);
+        return {
+          ok: false,
+          meaning: afterMeta?.model === null ? "off" : "unavailable",
+          gen: afterMeta?.gen ?? expectedGen,
+        };
+      }
+      if (!syncRes.ok) {
+        return { ok: false, meaning: "unavailable", gen: expectedGen };
+      }
+      if (syncRes.state === "off" || syncRes.index === null) {
+        return { ok: false, meaning: "off", gen: expectedGen };
+      }
+      // Never search a newer generation's index with a query embedded for an older generation.
+      if (syncRes.index.gen !== expectedGen) {
+        return { ok: false, meaning: "unavailable", gen: syncRes.index.gen };
+      }
+
+      const clampedLimit = Math.min(Math.max(1, Math.floor(limit)), MAX_SCAN_LIMIT);
+      const scanned = await syncRes.index.searchAsync(qVec.values, qVec.scale, clampedLimit, allowedAtomIds);
+      if (!scanned.ok) {
+        return { ok: false, meaning: "unavailable", gen: syncRes.index.gen };
+      }
+      if (syncRes.index.gen !== expectedGen) {
+        return { ok: false, meaning: "unavailable", gen: syncRes.index.gen };
+      }
+      return {
+        ok: true,
+        gen: syncRes.index.gen,
+        hits: scanned.hits,
+        lastSeq: syncRes.index.stats().lastSeq,
+      };
+    },
+    async searchMeaning(req: VecQuestionRequest): Promise<VecMeaningSearchResult> {
+      const emb = await this.embedQuestion(req);
+      if (!emb.ok) return emb;
+      const limit = Math.min(Math.max(1, Math.floor(req.limit ?? DEFAULT_ASK_LIMIT)), MAX_ASK_LIMIT);
+      const scanRes = await this.syncAndScan(emb.qVec, emb.gen, limit, req.allowedAtomIds);
+      if (!scanRes.ok) return scanRes;
+      const meaning: "on" | "catching_up" = filler.state === "preparing" ? "catching_up" : "on";
+      return {
+        ok: true,
+        meaning,
+        gen: scanRes.gen,
+        modelId: emb.modelId,
+        calibrated: emb.calibrated,
+        sureHigh: emb.sureHigh,
+        sureMid: emb.sureMid,
+        hits: scanRes.hits,
+        vectorScan: emb.vectorScan,
+      };
     },
     async stop() {
       stopped = true;

@@ -348,6 +348,99 @@ export function frameKeyedListPayload(
   };
 }
 
+/**
+ * GR7, MC9, SM2c: sanitizes and caps an `ask` response (`<= 64 KiB`).
+ * Names, types, headings, paths, passage text, and related atom names are framed via `mcpShown` /
+ * `sanitizeStructured`, with binary-search structural truncation setting `more: true`.
+ */
+export function frameAskPayload(
+  outcome: {
+    passages: readonly {
+      id: string;
+      path: readonly string[];
+      names: readonly string[];
+      name: string;
+      type: string;
+      heading: string;
+      text: string;
+      updated_at: string;
+      score: number | null;
+      sure: string;
+      found_by: string;
+      related: readonly { id: string; name: string; why: string }[];
+    }[];
+    meaning: string;
+    calibrated: boolean;
+    more: boolean;
+    nothing_sure: boolean;
+  },
+  limitBytes = LIST_LIMIT_BYTES,
+): {
+  passages: Record<string, unknown>[];
+  meaning: string;
+  calibrated: boolean;
+  more: boolean;
+  nothing_sure: boolean;
+  truncated?: true;
+  total_bytes?: number;
+} {
+  const sanitized = outcome.passages.map(p => ({
+    id: p.id,
+    path: p.path.map(seg => mcpShown(seg)),
+    names: p.names.map(seg => mcpShown(seg)),
+    name: mcpShown(p.name),
+    type: mcpShown(p.type),
+    heading: mcpShown(p.heading),
+    text: sanitizeStructured(p.text),
+    updated_at: p.updated_at,
+    score: p.score,
+    sure: p.sure,
+    found_by: p.found_by,
+    related: p.related.map(r => ({
+      id: r.id,
+      name: mcpShown(r.name),
+      why: r.why,
+    })),
+  }));
+
+  const full = {
+    passages: sanitized,
+    meaning: outcome.meaning,
+    calibrated: outcome.calibrated,
+    more: outcome.more,
+    nothing_sure: outcome.nothing_sure,
+  };
+  const totalBytes = Buffer.byteLength(mcpJsonStringify(full), "utf8");
+  if (totalBytes <= limitBytes) return full;
+
+  let lo = 0;
+  let hi = sanitized.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    const candidate = {
+      truncated: true as const,
+      total_bytes: totalBytes,
+      passages: sanitized.slice(0, mid),
+      meaning: outcome.meaning,
+      calibrated: outcome.calibrated,
+      more: true,
+      nothing_sure: outcome.nothing_sure,
+    };
+    if (Buffer.byteLength(mcpJsonStringify(candidate), "utf8") <= limitBytes) lo = mid;
+    else hi = mid - 1;
+  }
+
+  return {
+    truncated: true,
+    total_bytes: totalBytes,
+    passages: sanitized.slice(0, lo),
+    meaning: outcome.meaning,
+    calibrated: outcome.calibrated,
+    more: true,
+    nothing_sure: outcome.nothing_sure,
+  };
+}
+
 export interface TruncatedFlowsPayload {
   flows: Record<string, unknown>[];
   truncated?: true;

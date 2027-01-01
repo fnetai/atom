@@ -4,6 +4,9 @@ import { describe, expect, test } from "bun:test";
 import { FORMAT } from "../../src/kernel/store";
 import { ASK_SHORT_QUERIES, BLIND_CORPUS, BLIND_QUESTIONS } from "./ask-short-queries";
 import blindNumbers from "./blind-numbers.json";
+import blind3Corpus from "./blind3-corpus.json";
+import blind3Numbers from "./blind3-numbers.json";
+import blind3Questions from "./blind3-questions.json";
 import { buildCorpus, ORACLE_HIDDEN_ATOMS, SIGN_IN_CANARY } from "./corpus";
 import { aggregateMetrics, mrrAtK, ndcgAtK, percentile, recallAtK } from "./metrics";
 import { CANARY_PROBES, EVAL_QUERIES, ORACLE_PROBES } from "./queries";
@@ -229,5 +232,55 @@ describe("blind package-README evaluation manifest", () => {
       expect(Number.isFinite(row.sure_high)).toBe(true);
       expect(Number.isFinite(row.sure_mid)).toBe(true);
     }
+  });
+
+  test("pins third disjoint 150-package blind manifest without texts, 70 questions (incl. 10 none), and recorded numbers", () => {
+    const allowedLicenses = new Set(["MIT", "ISC", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause"]);
+    const prevNames = new Set(BLIND_CORPUS.map(e => e.name));
+    const names = new Set<string>();
+    const files = new Set<string>();
+    let totalBytes = 0;
+
+    expect(blind3Corpus.length).toBe(150);
+    for (const entry of blind3Corpus) {
+      expect(prevNames.has(entry.name)).toBe(false);
+      expect(names.has(entry.name)).toBe(false);
+      names.add(entry.name);
+      files.add(`${entry.name}.md`);
+      expect(allowedLicenses.has(entry.license)).toBe(true);
+      expect(entry.bytes).toBeGreaterThan(0);
+      expect(entry.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect("text" in entry).toBe(false);
+      expect("body" in entry).toBe(false);
+      totalBytes += entry.bytes;
+    }
+
+    const ids = new Set<number>();
+    const counts = new Map<string, number>();
+    expect(blind3Questions.length).toBe(70);
+    for (const q of blind3Questions) {
+      expect(ids.has(q.id)).toBe(false);
+      ids.add(q.id);
+      if (q.kind === "none") {
+        expect(q.expect.length).toBe(0);
+      } else {
+        expect(q.expect.length).toBeGreaterThan(0);
+        for (const target of q.expect) {
+          expect(files.has(target)).toBe(true);
+        }
+      }
+      counts.set(q.kind, (counts.get(q.kind) ?? 0) + 1);
+    }
+    expect(counts.get("none")).toBe(10);
+    expect(counts.get("named")).toBe(10);
+    expect(counts.get("short")).toBe(10);
+
+    expect(blind3Numbers.corpus.documents).toBe(150);
+    expect(blind3Numbers.corpus.total_bytes).toBe(totalBytes);
+    expect(blind3Numbers.questions.total).toBe(70);
+    expect(blind3Numbers.questions.answerable).toBe(60);
+    expect(blind3Numbers.questions.unanswerable).toBe(10);
+    expect(blind3Numbers.runs.qwen3_0_6b_mid_0_55_named_tiebreak.total.r1).toBe(57);
+    expect(blind3Numbers.runs.qwen3_0_6b_mid_0_55_named_tiebreak.total.r3).toBe(60);
   });
 });

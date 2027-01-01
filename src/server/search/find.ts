@@ -154,7 +154,7 @@ function saidBy(body: JsonObject): {
 }
 
 /** SC8, SR14: who may search: a session, or a personal token / agent key naming `atom.get` (unbound or place-scoped); never the guest or an app frame token (SH10, SH18). */
-function searching(asker: Asker): void {
+export function searching(asker: Asker): void {
   if (asker.how === "guest") throw new AtomError("permission.denied", "atom.get");
   if (
     asker.how === "token" &&
@@ -252,7 +252,7 @@ export interface RunSearchOptions {
 }
 
 /** SR13, SR14, SR15, W3, W14: validates `first_in` or `under` before any index or word-count work. */
-async function validateFolderTarget(
+export async function validateFolderTarget(
   tx: KernelReader,
   asker: Asker,
   also: (place: Place) => boolean | Promise<boolean>,

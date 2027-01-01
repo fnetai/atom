@@ -66,6 +66,7 @@ export interface PgSearchHost<R extends PgPartialRow, Who> {
   placeRowPg: (pg: TransactionSQL, id: Id) => Promise<Place | null>;
   placesPg: (pg: TransactionSQL, ids: readonly Id[]) => Promise<Map<Id, Place>>;
   placesOfChildrenPg: (pg: TransactionSQL, parent: Id | null, limit: number, after?: string, options?: { order?: "name" | "sort" }) => Promise<Place[]>;
+  searchPathsOfPg: (pg: TransactionSQL, typeName: string) => Promise<SearchPath[]>;
   flushPendingTexts: (pg: TransactionSQL) => Promise<void>;
   scanPlacesAsPg: (pg: TransactionSQL, user_id: Id, root_id: Id | readonly Id[], options: ScanPlacesOptions) => Promise<ScanPlacesResult>;
   normalizePlace: (row: Place) => Place;

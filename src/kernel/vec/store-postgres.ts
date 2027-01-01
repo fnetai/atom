@@ -825,3 +825,52 @@ export async function vecDropSubtreeByPathPg(
   `;
   if (rows.length > 0) await vecDropSubtreeByIdsPg(pg, rows.map(r => r.id), gen);
 }
+
+/** SM10: reads current `vec_state` rows for specific atoms so `ask` verifies `st.seq <= hit.seq` (drop stale slots where `vec_state` moved past `hit.seq`). */
+export async function vecStateByAtomIdsPg(
+  pg: TransactionSQL,
+  atomIds: readonly Id[],
+): Promise<Map<Id, { seq: number; gen: number; rows: number }>> {
+  const out = new Map<Id, { seq: number; gen: number; rows: number }>();
+  if (atomIds.length === 0) return out;
+  const rows = await pg<{ atom_id: string; seq: number; gen: number; rows: number }[]>`
+    SELECT atom_id, seq, gen, rows FROM vec_state WHERE atom_id = ANY(${pg.array([...atomIds], "TEXT")})
+  `;
+  for (const r of rows) {
+    out.set(r.atom_id, { seq: Number(r.seq), gen: Number(r.gen), rows: Number(r.rows) });
+  }
+  return out;
+}
+
+/**
+ * SM8a: bounded caller-scoped `vec_queue` ID lookup so 64 hidden dirty rows can never mask a
+ * caller's own dirty row when reporting `meaning: "catching_up"`.
+ */
+export async function vecQueueIdsInPathsPg(
+  pg: TransactionSQL,
+  spans: readonly [string, string][] | null,
+  outRange: readonly [string, string] | null,
+  limit: number,
+): Promise<Id[]> {
+  const cap = Math.max(1, Math.min(200, Math.floor(limit)));
+  const outLo = outRange?.[0] ?? "";
+  const outHi = outRange?.[1] ?? "";
+  if (spans !== null && spans.length === 0) return [];
+  if (spans === null) {
+    const rows = await pg<{ atom_id: string }[]>`
+      SELECT q.atom_id FROM vec_queue q JOIN atom a ON a.id = q.atom_id
+      WHERE NOT (a.path >= ${outLo} AND a.path < ${outHi})
+      ORDER BY q.updated_at DESC, q.atom_id ASC LIMIT ${cap}
+    `;
+    return rows.map(r => r.atom_id);
+  }
+  const loArr = spans.map(s => s[0]);
+  const hiArr = spans.map(s => s[1]);
+  const rows = await pg<{ atom_id: string }[]>`
+    SELECT q.atom_id FROM vec_queue q JOIN atom a ON a.id = q.atom_id
+    WHERE EXISTS (SELECT 1 FROM UNNEST(${pg.array(loArr, "TEXT")}::text[], ${pg.array(hiArr, "TEXT")}::text[]) AS sp(lo, hi) WHERE a.path >= sp.lo AND a.path < sp.hi)
+      AND NOT (a.path >= ${outLo} AND a.path < ${outHi})
+    ORDER BY q.updated_at DESC, q.atom_id ASC LIMIT ${cap}
+  `;
+  return rows.map(r => r.atom_id);
+}

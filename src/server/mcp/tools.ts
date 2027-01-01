@@ -57,7 +57,11 @@ import { type Seen, seenBy } from "../agents/seen";
 import { fromItsPlace, isPlaceScoped, paginatePlaces, placeItemOf, placesOf, placesOnPaths, type PlaceRecord } from "../places";
 import { assertNoProtectedDescendants, isBlockedTargetOnly, isForbiddenMcpType, isInBlockedSubtree, isSignInSettingsAtom, refuseCreate, refuseMove, refuseRemove, refuseUpdate, SIGN_IN_SETTINGS_URN } from "./bans";
 import { FILE_TOOLS, handleFileRead, handleFileWrite, handleGrep, handleTree } from "./files";
+import { ASK_HTTP_LIMIT_DEFAULT, ASK_HTTP_LIMIT_MAX, runAsk } from "../search/ask";
+import { ASK_QUESTION_MAX_CP } from "../../kernel/ask-words";
+import type { VecRuntime } from "../vec/runtime";
 import {
+  frameAskPayload,
   frameAtomPayload,
   frameFlowsPayload,
   frameFlowValue,
@@ -359,6 +363,25 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
     outputSchema: UNTRUSTED_ENVELOPE_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  {
+    name: "ask",
+    description:
+      "Ask a question in your own words and get the passages from the notes and documents here that answer it, each with its place. Start here when you want to KNOW something; use atom_search when you know the name or the exact words. Every passage says how closely it matches the question (high, middling, low), not whether it is true. If nothing_sure is true, say that nothing certain was found instead of guessing. Read the whole note with atom_get when a passage is not enough.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        question: { type: "string", minLength: 1, maxLength: ASK_QUESTION_MAX_CP, description: `Question to answer (1 to ${ASK_QUESTION_MAX_CP} characters).` },
+        limit: { type: "integer", minimum: 1, maximum: ASK_HTTP_LIMIT_MAX, description: `Maximum passages to return (1 to ${ASK_HTTP_LIMIT_MAX}, default ${ASK_HTTP_LIMIT_DEFAULT}).` },
+        under: { type: "string", minLength: 1, maxLength: 255, description: "Optional folder Atom ID to limit the search under." },
+        type: { type: "string", minLength: 1, maxLength: 255, description: "Optional exact Atom type filter." },
+        updated_since: { type: "string", minLength: 1, maxLength: 64, description: "Optional ISO-8601 timestamp with timezone filter." },
+      },
+      required: ["question"],
+      additionalProperties: false,
+    },
+    outputSchema: UNTRUSTED_ENVELOPE_OUTPUT_SCHEMA,
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
   ...FILE_TOOLS,
 ]);
 
@@ -377,6 +400,7 @@ export function toolsForScope(scope: Scope, isAgent = false): readonly McpToolDe
       case "atom_search":
       case "atom_backlinks":
       case "atom_related":
+      case "ask":
         return scope.app === undefined && scope.permissions.includes("atom.get");
       case "atom_get":
         return hasGet;
@@ -581,6 +605,7 @@ export interface McpToolContext {
   copyGuard?: CopyGuard;
   listGate?: ListingGate;
   binLimits?: BinLimits;
+  vec?: VecRuntime | null;
 }
 
 const FALLBACK_COPY_GUARD = openCopyGuard();
@@ -931,6 +956,87 @@ export async function callTool(
         },
         untrusted,
       );
+    }
+
+    if (name === "ask") {
+      assertOnlyKeys(args, ["question", "limit", "under", "type", "updated_since"]);
+      if (typeof args.question !== "string") {
+        throw new JsonRpcError(-32602, "question must be a string");
+      }
+      const trimmed = args.question.trim();
+      const cpLen = [...trimmed].length;
+      if (cpLen === 0 || cpLen > ASK_QUESTION_MAX_CP) {
+        throw new JsonRpcError(-32602, `question must be 1 to ${ASK_QUESTION_MAX_CP} characters`);
+      }
+      if (args.limit !== undefined && (typeof args.limit !== "number" || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > ASK_HTTP_LIMIT_MAX)) {
+        throw new JsonRpcError(-32602, `limit must be an integer between 1 and ${ASK_HTTP_LIMIT_MAX}`);
+      }
+      if (args.under !== undefined && (!validAtomId(args.under) || /[\u0000-\u001f\u007f]/.test(args.under))) {
+        throw new JsonRpcError(-32602, "under must be a non-empty valid atom ID");
+      }
+      if (
+        args.type !== undefined &&
+        (typeof args.type !== "string" ||
+          args.type.length === 0 ||
+          !args.type.isWellFormed() ||
+          Buffer.byteLength(args.type, "utf8") > NAME_LIMIT ||
+          /[\u0000-\u001f\u007f]/.test(args.type))
+      ) {
+        throw new JsonRpcError(-32602, `type must be a non-empty valid string up to ${NAME_LIMIT} UTF-8 bytes`);
+      }
+      let updatedSince: string | undefined;
+      if (args.updated_since !== undefined) {
+        if (typeof args.updated_since !== "string") {
+          throw new JsonRpcError(-32602, "updated_since must be a valid ISO-8601 timestamp with timezone");
+        }
+        const parsed = parseStrictIsoTimestamp(args.updated_since);
+        if (parsed === null) {
+          throw new JsonRpcError(-32602, "updated_since must be a valid ISO-8601 timestamp with timezone");
+        }
+        updatedSince = parsed;
+      }
+      if (asker.scope.app !== undefined || !asker.scope.permissions.includes("atom.get")) {
+        return toolDomainError("permission.denied", { permission: "atom.get" });
+      }
+      searchRate.take(searchPrincipalOf(asker));
+      const listGate = ctx.listGate ?? FALLBACK_LIST_GATE;
+      const gateTarget = listingGateParams(asker);
+      const found = await listGate.run(
+        gateTarget.key,
+        signal,
+        () =>
+          runAsk(kernel, ctx.vec, asker, {
+            question: trimmed,
+            limit: (args.limit as number | undefined) ?? ASK_HTTP_LIMIT_DEFAULT,
+            under: args.under as Id | undefined,
+            type: args.type as string | undefined,
+            updated_since: updatedSince,
+            excludeSignIn: true,
+            signal,
+          }),
+        { subKey: gateTarget.subKey, subWaitMax: gateTarget.subWaitMax },
+      );
+      ctx.agentReads?.record(asker);
+      const untrusted = frameAskPayload(found, LIST_LIMIT_BYTES);
+      const result = untrustedToolResult(
+        {
+          tool: "ask",
+          count: untrusted.passages.length,
+          meaning: untrusted.meaning,
+          calibrated: untrusted.calibrated,
+          more: untrusted.more,
+          nothing_sure: untrusted.nothing_sure,
+          ...(untrusted.nothing_sure ? { summary: "Nothing sure was found." } : {}),
+        },
+        untrusted,
+      );
+      if (untrusted.nothing_sure && result.content[0]) {
+        result.content[0] = {
+          ...result.content[0],
+          text: `Nothing sure was found.\n${result.content[0].text}`,
+        };
+      }
+      return result;
     }
 
     if (name === "atom_get") {

@@ -47,12 +47,12 @@ function makeUnitVec(dim: number, seed: number): number[] {
 }
 
 describe("vec/models (SM3, SM9)", () => {
-  test("only qwen3-embedding:0.6b is calibrated (0.60 / 0.48); nomic and e5 carry prefixes uncalibrated", () => {
+  test("only qwen3-embedding:0.6b is calibrated (0.60 / 0.55); nomic and e5 carry prefixes uncalibrated", () => {
     const qwen = resolveModelSpec("qwen3-embedding:0.6b");
     expect(qwen.calibrated).toBe(true);
     expect(qwen.dim).toBe(1024);
     expect(qwen.sureHigh).toBe(0.60);
-    expect(qwen.sureMid).toBe(0.48);
+    expect(qwen.sureMid).toBe(0.55);
     expect(applyModelPrefix(qwen, "query", "how?")).toContain("Query: how?");
     expect(applyModelPrefix(qwen, "document", "body")).toBe("body");
 
@@ -70,15 +70,37 @@ describe("vec/models (SM3, SM9)", () => {
       expect(key).not.toMatch(/gemma|jina/i);
     }
 
-    // classifySure caps uncalibrated models strictly at middling.
+    // classifySure returns "low" unconditionally on uncalibrated models (no fixed cosine floor).
     expect(classifySure(0.65, qwen)).toBe("high");
     expect(classifySure(0.55, qwen)).toBe("middling");
     expect(classifySure(0.40, qwen)).toBe("low");
     const nomic = resolveModelSpec("nomic-embed-text");
-    expect(classifySure(0.99, nomic)).toBe("middling");
+    expect(classifySure(0.99, nomic)).toBe("low");
     expect(classifySure(0.24, nomic)).toBe("low");
     expect(classifySure(null, qwen)).toBe("low");
     expect(PROBE_SENTENCE).toMatch(/^[\x20-\x7e]+$/);
+
+    // Unknown models inherit known family prefixes when recognized, staying uncalibrated until measured.
+    const qwen4b = resolveModelSpec("qwen3-embedding:4b");
+    expect(qwen4b.spec).toBeNull();
+    expect(qwen4b.calibrated).toBe(false);
+    expect(qwen4b.queryPrefix).toBe(qwen.queryPrefix);
+    expect(qwen4b.docPrefix).toBe("");
+
+    const nomicCustom = resolveModelSpec("nomic-embed-text-custom:latest");
+    expect(nomicCustom.spec).toBeNull();
+    expect(nomicCustom.queryPrefix).toBe("search_query: ");
+    expect(nomicCustom.docPrefix).toBe("search_document: ");
+
+    const e5Large = resolveModelSpec("intfloat/multilingual-e5-large");
+    expect(e5Large.spec).toBeNull();
+    expect(e5Large.queryPrefix).toBe("query: ");
+    expect(e5Large.docPrefix).toBe("passage: ");
+
+    const unrelated = resolveModelSpec("enterprise5-embed");
+    expect(unrelated.spec).toBeNull();
+    expect(unrelated.queryPrefix).toBe("");
+    expect(unrelated.docPrefix).toBe("");
 
     // Inherited Object.prototype keys never match KNOWN_MODELS.
     for (const key of ["constructor", "toString", "__proto__", "valueOf"]) {

@@ -27,6 +27,20 @@ bun test bench/find-eval/eval.test.ts           # automated invariants, metrics,
 - `blind-questions.json` — `60` labeled questions (`10` each of `words`, `forms`, `typo`, `partial`, `name`, `meaning`) mapped to `<name>.md` files in `blind-corpus.json`.
 - `ask-short-queries.ts` — single exported source for `BLIND_CORPUS`, `BLIND_QUESTIONS`, and `ASK_SHORT_QUERIES` (the `20` short `words` + `forms` questions in `{ id, kind, q, want }` shape matching `docs-queries.ts`).
 - `blind-numbers.json` — recorded baseline numbers for lexical `findAs`, embedding models (`qwen3-embedding:0.6b` and `nomic-embed-text:latest`), and 24-pair self-calibration thresholds (with and without model prefixes).
+- `blind3-corpus.json` — third disjoint manifest of `150` permissively licensed npm package READMEs (`name`, `version`, `license`, `bytes`, `sha256`; zero README texts; zero overlap with `blind-corpus.json`).
+- `blind3-questions.json` — `70` labeled questions (`25` `ask`, `15` `how`, `10` `short`, `10` `named`, and `10` `none` with empty `expect`) mapped to `<name>.md` files in `blind3-corpus.json`.
+- `blind3-numbers.json` — recorded end-to-end `ask` evaluation numbers (words-only, `qwen3-embedding:0.6b` at `0.48` and `0.55`, and `0.55` with whole-name tie-break) plus a brief neutral trial summary.
+
+## Third blind package-README evaluation (`blind3-numbers.json`)
+
+| Run | Answerable R@1 | Answerable R@3 | `named` R@1 | Unanswerable called sure (of 10) |
+|---|---:|---:|---:|---:|
+| Words only (no model) | 46/60 | 54/60 | 10/10 | 0 |
+| `qwen3-embedding:0.6b` (`sure_mid=0.48`) | 55/60 | 60/60 | 8/10 | 6 |
+| `qwen3-embedding:0.6b` (`sure_mid=0.55`) | 55/60 | 60/60 | 8/10 | 1 |
+| `qwen3-embedding:0.6b` (`sure_mid=0.55`, named tie-break) | 57/60 | 60/60 | 10/10 | 1 |
+
+In a trial by use, fresh agents with only the MCP tools chose `ask` first in 10/10 questions (8/8 answerable right, 2/2 unanswerable honestly declined).
 
 ## Blind package-README baseline (`blind-numbers.json`)
 

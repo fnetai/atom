@@ -653,3 +653,56 @@ export function vecDropSubtreeSqlite(host: SqliteVecHost, rootPath: string, lowe
     `delete from atom_vec where atom_id in (select id from atom where path = ?1 or (path >= ?2 and path < ?3))`,
   ).run(rootPath, lower, upper);
 }
+
+/** SM10: reads current `vec_state` rows for specific atoms so `ask` verifies `st.seq <= hit.seq` (drop stale slots where `vec_state` moved past `hit.seq`). */
+export function vecStateByAtomIdsSqlite(
+  host: SqliteVecHost,
+  atomIds: readonly Id[],
+): Map<Id, { seq: number; gen: number; rows: number }> {
+  const out = new Map<Id, { seq: number; gen: number; rows: number }>();
+  if (atomIds.length === 0) return out;
+  const rows = host.db
+    .query<{ atom_id: string; seq: number; gen: number; rows: number }, [string]>(
+      `select atom_id, seq, gen, rows from vec_state where atom_id in (select value from json_each(?1))`,
+    )
+    .all(JSON.stringify(atomIds));
+  for (const r of rows) {
+    out.set(r.atom_id, { seq: Number(r.seq), gen: Number(r.gen), rows: Number(r.rows) });
+  }
+  return out;
+}
+
+/**
+ * SM8a: bounded caller-scoped `vec_queue` ID lookup so 64 hidden dirty rows can never mask a
+ * caller's own dirty row when reporting `meaning: "catching_up"`.
+ */
+export function vecQueueIdsInPathsSqlite(
+  host: SqliteVecHost,
+  spans: readonly [string, string][] | null,
+  outRange: readonly [string, string] | null,
+  limit: number,
+): Id[] {
+  const cap = Math.max(1, Math.min(200, Math.floor(limit)));
+  const outLo = outRange?.[0] ?? "";
+  const outHi = outRange?.[1] ?? "";
+  if (spans !== null && spans.length === 0) return [];
+  const rows =
+    spans === null
+      ? host.db
+          .query<{ atom_id: string }, [string, string, number]>(
+            `select q.atom_id from vec_queue q join atom a on a.id = q.atom_id
+             where not (a.path >= ?1 and a.path < ?2)
+             order by q.updated_at desc, q.atom_id asc limit ?3`,
+          )
+          .all(outLo, outHi, cap)
+      : host.db
+          .query<{ atom_id: string }, [string, string, string, number]>(
+            `with _sp(lo, hi) as materialized (select value->>0, value->>1 from json_each(?1))
+             select q.atom_id from vec_queue q join atom a on a.id = q.atom_id
+             where exists (select 1 from _sp p where a.path >= p.lo and a.path < p.hi)
+               and not (a.path >= ?2 and a.path < ?3)
+             order by q.updated_at desc, q.atom_id asc limit ?4`,
+          )
+          .all(JSON.stringify(spans), outLo, outHi, cap);
+  return rows.map(r => r.atom_id);
+}

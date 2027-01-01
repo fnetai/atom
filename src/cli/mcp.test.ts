@@ -178,6 +178,7 @@ describe("cli: avioos mcp (MC3)", () => {
       const [, toolsLine] = await out.waitFor(2);
       const toolsReply = JSON.parse(toolsLine!) as { id: number; result: { tools: Array<{ name: string }> } };
       expect(toolsReply.result.tools.map(t => t.name).sort()).toEqual([
+        "ask",
         "atom_backlinks",
         "atom_get",
         "atom_list_children",
