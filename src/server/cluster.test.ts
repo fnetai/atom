@@ -18,6 +18,7 @@ import { keyOfStore } from "./key";
 import { digestOf } from "./secrets";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
+import { StreamReader } from "./testing/stream";
 import { testSettings } from "./testing/settings";
 import { newChallenge, takeChallenge } from "./signin/passkey";
 import { newProof } from "./signin/proof";
@@ -601,56 +602,50 @@ console.log(JSON.stringify({ replica: process.env.TEST_REPLICA_ID, code, seedRev
           signal: sseAbort.signal,
         });
         expect(sseRes.status).toBe(200);
-        const sseReader = sseRes.body!.getReader();
-        const decoder = new TextDecoder();
-        let sseBuf = "";
+        const sse = new StreamReader(sseRes.body!);
         const readUntil = async (needle: string, timeoutMs = 5_000): Promise<string> => {
-          const deadline = Date.now() + timeoutMs;
-          while (!sseBuf.includes(needle)) {
-            if (Date.now() > deadline) throw new Error(`SSE did not receive ${needle}; got: ${sseBuf}`);
-            const { value, done } = await Promise.race([
-              sseReader.read(),
-              Bun.sleep(150).then(() => ({ value: undefined, done: false })),
-            ]);
-            if (done) break;
-            if (value) sseBuf += decoder.decode(value, { stream: true });
-          }
-          return sseBuf;
+          const hit = await sse.readUntil(text => (text.includes(needle) ? text : null), timeoutMs);
+          if (hit === null) throw new Error(`SSE did not receive ${needle}; got: ${sse.text}`);
+          return hit;
         };
 
-        await readUntil(": ok");
+        try {
+          await readUntil(": ok");
 
-        // Subscribe on Replica B!
-        const subRes = await reqJson(repB, "POST", "/mcp", {
-          headers: { ...mcpHeaders, "mcp-session-id": mcpSessionId },
-          body: { jsonrpc: "2.0", id: 3, method: "resources/subscribe", params: { uri: `atom://${watchedAtomId}` } },
-        });
-        expect(subRes.status).toBe(200);
+          // Subscribe on Replica B!
+          const subRes = await reqJson(repB, "POST", "/mcp", {
+            headers: { ...mcpHeaders, "mcp-session-id": mcpSessionId },
+            body: { jsonrpc: "2.0", id: 3, method: "resources/subscribe", params: { uri: `atom://${watchedAtomId}` } },
+          });
+          expect(subRes.status).toBe(200);
 
-        // Let Replica A's MCP tick sync the subscription from `ephemeral`, then update atom on Replica B!
-        await repA.mcp.tickNow();
-        await repB.kernel.update(watchedAtomId, { doc: { name: "mcp-cross-atom-v2", type: "atom" } });
-        await repA.mcp.tickNow();
-        const received = await readUntil(`atom://${watchedAtomId}`);
-        expect(received).toContain("notifications/resources/updated");
+          // Let Replica A's MCP tick sync the subscription from `ephemeral`, then update atom on Replica B!
+          await repA.mcp.tickNow();
+          await repB.kernel.update(watchedAtomId, { doc: { name: "mcp-cross-atom-v2", type: "atom" } });
+          await repA.mcp.tickNow();
+          const received = await readUntil(`atom://${watchedAtomId}`);
+          expect(received).toContain("notifications/resources/updated");
 
-        // DELETE /mcp on Replica B -> invalidates session on Replica A!
-        const delRes = await reqJson(repB, "DELETE", "/mcp", {
-          headers: {
-            authorization: `Bearer ${mcpToken}`,
-            "mcp-protocol-version": "2025-11-25",
-            "mcp-session-id": mcpSessionId,
-          },
-        });
-        expect(delRes.status).toBe(204);
-        await repA.mcp.tickNow();
-        const afterDel = await reqJson(repA, "POST", "/mcp", {
-          headers: { ...mcpHeaders, "mcp-session-id": mcpSessionId },
-          body: { jsonrpc: "2.0", id: 4, method: "ping" },
-        });
-        expect(afterDel.status).toBe(404);
-        expect(afterDel.body.error).toBe("mcp.session_unknown");
-        sseAbort.abort();
+          // DELETE /mcp on Replica B -> invalidates session on Replica A!
+          const delRes = await reqJson(repB, "DELETE", "/mcp", {
+            headers: {
+              authorization: `Bearer ${mcpToken}`,
+              "mcp-protocol-version": "2025-11-25",
+              "mcp-session-id": mcpSessionId,
+            },
+          });
+          expect(delRes.status).toBe(204);
+          await repA.mcp.tickNow();
+          const afterDel = await reqJson(repA, "POST", "/mcp", {
+            headers: { ...mcpHeaders, "mcp-session-id": mcpSessionId },
+            body: { jsonrpc: "2.0", id: 4, method: "ping" },
+          });
+          expect(afterDel.status).toBe(404);
+          expect(afterDel.body.error).toBe("mcp.session_unknown");
+        } finally {
+          sseAbort.abort();
+          await sse.close();
+        }
 
         // 8b. AG2 / AG11 / CL9: Cross-replica agent MCP session handoff & agentRevision staleness refusal!
         // Step 7b's intentional wrong codes bring repA to A15's 5-try threshold (1s cooldown); wait for it if Step 8 finished under 1s.
