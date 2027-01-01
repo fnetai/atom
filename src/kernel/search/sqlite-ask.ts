@@ -817,7 +817,6 @@ export async function askScopeOfSqlite<R extends SqlitePartialRow, Who>(
   }
 
   const may = new Map<Id, boolean>();
-  const ancestorNames = new Map<Id, string>();
   const rootListCache = new Map<Id, Id | null>();
   const visible = async (p: Place): Promise<boolean> => {
     if (secretIdSet.has(p.id) || inSecretCut(p.path)) return false;

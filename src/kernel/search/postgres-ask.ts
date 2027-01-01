@@ -1049,7 +1049,6 @@ export async function askScopeOfPg<R extends PgPartialRow, Who>(
   }
 
   const may = new Map<Id, boolean>();
-  const ancestorNames = new Map<Id, string>();
   const listByAtom = new Map<Id, Id | null>();
   const placeCache = new Map<Id, Place | null>();
   const holdsCache = new Map<string, boolean>();

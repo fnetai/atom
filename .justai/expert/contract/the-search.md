@@ -72,7 +72,7 @@ what they keep needs more:
 - a name typed with a slip;
 - and, in a list, to see why each result is there.
 
-This part adds those, keeping everything SC8 to SC13 promise. Relations, search-by-meaning storage, background `VecFiller`/`VecSync`, server `VecRuntime`, `POST /api/v1/ask`, and MCP `ask` are built in `the-meaning-and-relations.md`; the Settings screen, `⌘K` "Close in meaning", and Info sections remain designed there.
+This part adds those, keeping everything SC8 to SC13 promise. Relations, the Info sections (`"Links to"`, `"Linked from"`, `"Related"`), search-by-meaning storage, background `VecFiller`/`VecSync`, server `VecRuntime`, `POST /api/v1/ask`, and MCP `ask` are built in `the-meaning-and-relations.md`; the Settings screen, `⌘K` "Close in meaning", and the pressable link in the reader remain designed there.
 
 ## What is decided, and why
 

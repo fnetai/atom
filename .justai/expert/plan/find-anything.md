@@ -63,9 +63,10 @@ queries:
 > vector storage, `VectorIndex`, `vec-scan`, `embedder`, `passages`, background `VecFiller` /
 > `VecSync` (`e5`), and server `VecRuntime` (`e6`: lazy native scanner, outage backoff,
 > `needs_consent` fail-closed `/api/show` guard, and question path), `POST /api/v1/ask`, and MCP
-> `ask` (step `f`) are built (see `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM12`
-> and `GR1`–`GR7`). The Settings screen (no UI to turn a model on yet), the `⌘K` "Close in meaning"
-> box (step `g`), and Info sections (`d6`) remain designed, not built.
+> `ask` (step `f`), and the Inspector Info sections (`d6`) are built (see
+> `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM12` and `GR1`–`GR7`). The Settings
+> screen (no UI to turn a model on yet), the `⌘K` "Close in meaning" box (step `g`), and the
+> pressable link in the reader (`d7`) remain designed, not built.
 > Priority: **English first**, keeping existing `SC9` Turkish `I/ı/İ/i` folding and pluggable
 > embedder/model seams intact so other languages can follow without rework.
 
