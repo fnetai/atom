@@ -32,6 +32,7 @@ export interface RelatedRow {
 
 export interface SlotState<T> {
   status: SlotStatus;
+  hasLoaded: boolean;
   items: T[];
   more: boolean;
   catchingUp: boolean;
@@ -128,6 +129,7 @@ export const LINK_ENDPOINTS: Record<SlotKey, EndpointSpec> = {
 export function emptySlot<T>(): SlotState<T> {
   return {
     status: "idle",
+    hasLoaded: false,
     items: [],
     more: false,
     catchingUp: false,

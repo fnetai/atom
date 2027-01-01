@@ -103,6 +103,7 @@ function applySlotResult(batch: LinksBatchState, key: SlotKey, res: Exclude<Slot
   const slot = batch[key];
   if (res.kind === "ok") {
     slot.status = "ok";
+    slot.hasLoaded = true;
     slot.items = res.items as never[];
     slot.more = res.more;
     slot.catchingUp = res.catchingUp;
@@ -230,13 +231,9 @@ export function useInspectorLinks(atomId: string): UseInspectorLinksResult {
           cur.loadingHint = false;
           cur.committed = true;
           commitBatch(cur);
-        } else if (cur.committed) {
-          commitBatch(cur);
         }
       });
     }
-
-    if (!opts.fresh) commitBatch(b);
   };
 
   useEffect(() => {
@@ -290,7 +287,7 @@ export function useInspectorLinks(atomId: string): UseInspectorLinksResult {
       fetchSlots(atomId, SLOT_KEYS, { fresh: true });
       return;
     }
-    const missing = SLOT_KEYS.filter(key => b[key].status === "failed");
+    const missing = SLOT_KEYS.filter(key => !b[key].hasLoaded && b[key].status === "failed");
     if (missing.length === 0) return;
     fetchSlots(atomId, missing, { fresh: false, preserveExpanded: true });
   };

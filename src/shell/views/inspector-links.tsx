@@ -139,18 +139,18 @@ export function InspectorLinks({ atomId }: InspectorLinksProps) {
     );
   }
 
-  const hasLinks = view.links.status === "ok" && view.links.items.length > 0;
-  const hasBacklinks = view.backlinks.status === "ok" && view.backlinks.items.length > 0;
-  const hasRelated = view.related.status === "ok" && view.related.items.length > 0;
+  const hasLinks = view.links.hasLoaded && view.links.items.length > 0;
+  const hasBacklinks = view.backlinks.hasLoaded && view.backlinks.items.length > 0;
+  const hasRelated = view.related.hasLoaded && view.related.items.length > 0;
   const hasAny = hasLinks || hasBacklinks || hasRelated;
   const catchingUp =
-    (view.links.status === "ok" && view.links.catchingUp) ||
-    (view.backlinks.status === "ok" && view.backlinks.catchingUp) ||
-    (view.related.status === "ok" && view.related.catchingUp);
+    (view.links.hasLoaded && view.links.catchingUp) ||
+    (view.backlinks.hasLoaded && view.backlinks.catchingUp) ||
+    (view.related.hasLoaded && view.related.catchingUp);
   const hasFailed =
-    view.links.status === "failed" ||
-    view.backlinks.status === "failed" ||
-    view.related.status === "failed";
+    (!view.links.hasLoaded && view.links.status === "failed") ||
+    (!view.backlinks.hasLoaded && view.backlinks.status === "failed") ||
+    (!view.related.hasLoaded && view.related.status === "failed");
 
   if (!hasAny && !catchingUp && !hasFailed) return null;
 

@@ -157,6 +157,24 @@ async function installFetchPatch(p: Page): Promise<void> {
               headers: { "content-type": "application/json", "Retry-After": mode.retryAfter ?? "0" },
             });
           }
+        } else if (mode.kind === "hold") {
+          await new Promise((resolve, reject) => {
+            const check = () => {
+              if (mode.release === true) resolve();
+              else setTimeout(check, 20);
+            };
+            check();
+            init?.signal?.addEventListener("abort", () => {
+              reject(new DOMException("Aborted", "AbortError"));
+            }, { once: true });
+          });
+        } else if (mode.kind === "status-op") {
+          if (m[2] === mode.op) {
+            return new Response(JSON.stringify({ error: "permission.denied" }), {
+              status: mode.status ?? 403,
+              headers: { "content-type": "application/json" },
+            });
+          }
         } else if (mode.kind === "status") {
           return new Response(JSON.stringify({ error: "search.too_many", wait: 0 }), {
             status: mode.status ?? 429,
@@ -544,6 +562,93 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
     expect(await p.until(`location.pathname === "/atoms/${ids.crossFolderTarget}"`, 5000)).toBe(true);
     await p.evaluate(`history.back()`);
     expect(await p.until(`location.pathname === "/atoms/${ids.hub}"`, 5000)).toBe(true);
+  }, 60_000);
+
+  test("live refresh keeps sections and row focus while held, ignores 503 failure, and empties on 403", async () => {
+    const p = page!;
+    await setScheme(p, "light");
+    await resize(p, { width: 1280, height: 800, mobile: false }, `document.documentElement.clientWidth === 1280`);
+    await p.go(`${origin}/atoms/${ids.hub}`);
+    await ensureInfoOpen(p);
+    await installFetchPatch(p);
+    await resetFetchMode(p);
+
+    expect(await p.until(`document.querySelectorAll(".inspector-links section").length === 3`, 5000)).toBe(true);
+
+    // Focus the first row of "Linked from".
+    const focusedTitle = await p.evaluate<string | null>(`(() => {
+      const sec = [...document.querySelectorAll(".inspector-links section")].find(s => s.querySelector(".section-heading")?.textContent?.trim() === "Linked from");
+      const row = sec?.querySelector("button.row");
+      if (!row) return null;
+      row.focus();
+      return row.querySelector(".row-title")?.textContent?.trim() ?? null;
+    })()`);
+    expect(focusedTitle).not.toBeNull();
+
+    // Helper: save Hub.md via API so live notice triggers a refresh on the open note.
+    const saveHub = async (suffix: string) => {
+      const got = await apiReq("GET", `/api/v1/atoms/${ids.hub}`);
+      expect(got.status).toBe(200);
+      const rev = Number(got.data.revision);
+      const doc = got.data.doc as Record<string, unknown>;
+      const text = String(doc.text ?? "").replace(/\n\nUpdated:.*$/, "") + `\n\nUpdated: ${suffix}`;
+      const res = await fetch(`${origin}/api/v1/atoms/${ids.hub}`, {
+        method: "PATCH",
+        headers: {
+          Cookie: adaCookie,
+          "X-Atom-Guard": adaGuard,
+          "Content-Type": "application/json",
+          "If-Match": `"${rev}"`,
+        },
+        body: JSON.stringify({ doc: { name: doc.name, type: doc.type, text } }),
+      });
+      expect(res.status).toBe(200);
+    };
+
+    // 1. Hold all 3 refresh answers while saving the note: rows and focus stay throughout.
+    await p.evaluate(`window.__linksMode = { kind: "hold", release: false, reqs: [] }`);
+    await saveHub("held-1");
+    expect(await p.until(`window.__linksMode.reqs.length === 3`, 5000)).toBe(true);
+    await Bun.sleep(150);
+    const duringHold = await p.evaluate<{ headings: number; stillFocused: boolean; title: string | null }>(`(() => {
+      const el = document.activeElement;
+      return {
+        headings: document.querySelectorAll(".inspector-links section").length,
+        stillFocused: el?.tagName === "BUTTON" && el.classList.contains("row"),
+        title: el?.querySelector(".row-title")?.textContent?.trim() ?? null,
+      };
+    })()`);
+    expect(duringHold).toEqual({ headings: 3, stillFocused: true, title: focusedTitle });
+
+    // Release and confirm everything stays intact with focus preserved.
+    await p.evaluate(`window.__linksMode.release = true`);
+    await Bun.sleep(250);
+    const afterRelease = await p.evaluate<{ headings: number; stillFocused: boolean; title: string | null }>(`(() => {
+      const el = document.activeElement;
+      return {
+        headings: document.querySelectorAll(".inspector-links section").length,
+        stillFocused: el?.tagName === "BUTTON" && el.classList.contains("row"),
+        title: el?.querySelector(".row-title")?.textContent?.trim() ?? null,
+      };
+    })()`);
+    expect(afterRelease).toEqual({ headings: 3, stillFocused: true, title: focusedTitle });
+
+    // 2. Refresh returns 503: last good rows stay and NO error / Try again line appears.
+    await p.evaluate(`window.__linksMode = { kind: "status", status: 503, reqs: [] }`);
+    await saveHub("err-503");
+    expect(await p.until(`window.__linksMode.reqs.length === 3`, 5000)).toBe(true);
+    await Bun.sleep(250);
+    expect(await readHeadings(p)).toEqual(["Links to", "Linked from", "Related"]);
+    expect(await p.evaluate<boolean>(`document.querySelector(".inspector-links .links-status-row") === null`)).toBe(true);
+
+    // 3. Refresh returns 403 for backlinks: calm answer empties "Linked from" cleanly.
+    await p.evaluate(`window.__linksMode = { kind: "status-op", op: "backlinks", status: 403, reqs: [] }`);
+    await saveHub("perm-403");
+    expect(await p.until(`window.__linksMode.reqs.length === 3`, 5000)).toBe(true);
+    expect(await p.until(`document.querySelectorAll(".inspector-links section").length === 2`, 5000)).toBe(true);
+    expect(await readHeadings(p)).toEqual(["Links to", "Related"]);
+    expect(await p.evaluate<boolean>(`document.querySelector(".inspector-links .links-status-row") === null`)).toBe(true);
+    await resetFetchMode(p);
   }, 60_000);
 
   test("first open fetches immediately, rapid arrow-key moves debounce 350 ms without 429", async () => {
