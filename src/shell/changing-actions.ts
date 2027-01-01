@@ -17,7 +17,7 @@ export function failureOf(action: Action, answer: Answer, name: string, folder?:
   if (answer.status === 0) return { text: said("network.failed"), retry: true };
   switch (error) {
     case "atom.name_taken":
-      return { text: `“${asShown(name)}” is already used here. Choose another name.` };
+      return { text: `“${asShown(name)}” is already used here. Choose another name.`, taken: true };
     case "atom.name_required":
       return { text: "A name is needed." };
     case "atom.name_invalid":

@@ -66,5 +66,9 @@
   "editor@1.0.12": {
     "archive": "sha256-0fcbd2d802036aefd0501d3bf6db6aceca3e4bd5a7d53fb73a32be20450ae6d8",
     "manifest": "sha256-93aded2deb85924cf5e2576d5e35cd4634d4b824db374aedd12ab49fdbdacd6b"
+  },
+  "editor@1.0.13": {
+    "archive": "sha256-be144f35fc6dceeff169d308266b8b9e1351bb590b8a72a8ef5dd6605eb17797",
+    "manifest": "sha256-9267a7d861b43f484c92aae824d910203f81cebfe5b217cfba8b1591edc46a1d"
   }
 }

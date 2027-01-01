@@ -6,7 +6,7 @@ import { batch, signal } from "@preact/signals";
 import { go, here, currentVisit } from "./address";
 import { onSignOutClean } from "./announce";
 import { api } from "./api";
-import { clearPendingFocusEditFrame, detachBox, discardSpare, endDrawnFrame, leaveFrame, mountOpened, requestFocusEditFrame, setShownHidden, spareUrlFor } from "./frame-host";
+import { clearPendingFocusEditFrame, detachBox, discardSpare, endDrawnFrame, focusShownWikiLink, leaveFrame, mountOpened, requestFocusEditFrame, setShownHidden, spareUrlFor } from "./frame-host";
 import { attachLoadedOpening } from "./opening-load";
 import { isFolder, readable } from "./kinds";
 import { onLiveNotice } from "./live";
@@ -693,6 +693,7 @@ attachLoadedOpening({
   frameHost: {
     setShownHidden,
     requestFocusEditFrame,
+    focusShownWikiLink,
     mountOpened,
     detachBox,
   },

@@ -54,6 +54,7 @@ export type OpeningBundle = {
   frameHost: {
     setShownHidden: (hidden: boolean) => void;
     requestFocusEditFrame: (atomId: string, origin?: Element | null) => void;
+    focusShownWikiLink: () => void;
     mountOpened: (opened: Opened, host: HTMLElement) => void;
     detachBox: (host: HTMLElement) => void;
   };
@@ -552,6 +553,10 @@ export function setShownHidden(hidden: boolean): void {
 export function requestFocusEditFrame(atomId: string, origin?: Element | null): void {
   if (loaded !== null) loaded.frameHost.requestFocusEditFrame(atomId, origin);
   else pendingEditFocus = { atomId, origin: origin !== undefined ? origin : (typeof document !== "undefined" ? document.activeElement : null) };
+}
+
+export function focusShownWikiLink(): void {
+  loaded?.frameHost.focusShownWikiLink();
 }
 
 export function clearAppsTypeCache(): void {

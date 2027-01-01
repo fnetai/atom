@@ -12,6 +12,7 @@
 
 import { fold } from "../shared/fold";
 import { api, type Answer } from "./api";
+import { clearWikiLinkUi, showWikiLinkStatus, wikiLinkOffer } from "./wiki-link-ui";
 
 export const WIKI_LINK_KEY_MAX_BYTES = 255;
 export const WIKI_LINK_PRESS_CAP = 200;
@@ -55,6 +56,7 @@ export interface FrameWikiLinkBinding {
   atomId: string;
   parentId?: string | null;
   postState: (state: FrameWikiLinksSnapshot) => void;
+  onOpen?: (target: FrameWikiLinkTarget) => void;
 }
 
 export interface FrameWikiLinksDeps {
@@ -73,6 +75,7 @@ interface ActiveBinding {
   atomId: string;
   parentId: string | null | undefined;
   postState: (state: FrameWikiLinksSnapshot) => void;
+  onOpen?: (target: FrameWikiLinkTarget) => void;
   delivered: boolean;
   complete: boolean;
   catchingUp: boolean;
@@ -233,7 +236,7 @@ export function createFrameWikiLinksController(overrides?: Partial<FrameWikiLink
     fetchParentId: overrides?.fetchParentId ?? defaultFetchParentId,
     canCreate: overrides?.canCreate ?? (parentId => import("./changing").then(m => m.can(parentId, "atom.create"))),
     onOpen: overrides?.onOpen ?? (target => {
-      void import("./address").then(m => m.go({ place: "atoms", id: target.id }));
+      active?.onOpen?.(target);
     }),
     onOutcome: overrides?.onOutcome ?? (outcome => outcomeListener?.(outcome)),
   };
@@ -283,6 +286,7 @@ export function createFrameWikiLinksController(overrides?: Partial<FrameWikiLink
       atomId: binding.atomId,
       parentId: binding.parentId,
       postState: binding.postState,
+      onOpen: binding.onOpen,
       delivered: false,
       complete: false,
       catchingUp: false,
@@ -492,14 +496,64 @@ export function createFrameWikiLinksController(overrides?: Partial<FrameWikiLink
   };
 }
 
-const shellWikiLinks = createFrameWikiLinksController();
+function applyDefaultWikiLinkOutcome(outcome: Exclude<WikiLinkPressOutcome, { kind: "ignored" }>): void {
+  switch (outcome.kind) {
+    case "open":
+      clearWikiLinkUi();
+      return;
+    case "offer_create":
+      clearWikiLinkUi();
+      wikiLinkOffer.value = {
+        atomId: outcome.atomId,
+        parentId: outcome.parentId,
+        key: outcome.key,
+        name: outcome.name,
+      };
+      return;
+    case "quiet_missing":
+      showWikiLinkStatus("There is no note you can open for this link.");
+      return;
+    case "catching_up":
+      showWikiLinkStatus("Still catching up on older links.");
+      return;
+    case "incomplete":
+      showWikiLinkStatus("Could not check every link in this note.");
+      return;
+    case "failed":
+      showWikiLinkStatus("Could not check this link. Try again.");
+      return;
+  }
+}
+
+let shellOutcomeListener: ((outcome: Exclude<WikiLinkPressOutcome, { kind: "ignored" }>) => void) | null = null;
+let activeShellFrame: string | null = null;
+
+const shellWikiLinks = createFrameWikiLinksController({
+  onOutcome: outcome => {
+    if (shellOutcomeListener !== null) shellOutcomeListener(outcome);
+    else applyDefaultWikiLinkOutcome(outcome);
+  },
+});
 
 /** Starts wiki-link tracking for the active built-in read-mode Markdown frame. */
-export const startWikiLinksForFrame = (binding: FrameWikiLinkBinding): void => shellWikiLinks.start(binding);
+export const startWikiLinksForFrame = (binding: FrameWikiLinkBinding): void => {
+  if (activeShellFrame !== binding.frame && shellOutcomeListener === null) {
+    clearWikiLinkUi();
+  }
+  activeShellFrame = binding.frame;
+  shellWikiLinks.start(binding);
+};
 /** Marks the active frame as having received its initial props so frame requests are accepted. */
 export const markWikiLinkFrameDelivered = (frame: string): void => shellWikiLinks.markDelivered(frame);
 /** Clears wiki-link state (and aborts in-flight lookups) for the active frame or a specific frame URL. */
-export const clearWikiLinkFrame = (frame?: string): void => shellWikiLinks.clear(frame);
+export const clearWikiLinkFrame = (frame?: string): void => {
+  const matches = activeShellFrame !== null && (frame === undefined || activeShellFrame === frame);
+  if (matches) {
+    activeShellFrame = null;
+    if (shellOutcomeListener === null) clearWikiLinkUi();
+  }
+  shellWikiLinks.clear(frame);
+};
 /** Handles a `{ atom: "wiki-links-wanted" }` request from the active reader frame. */
 export const handleWikiLinksWanted = (frame: string): Promise<void> => shellWikiLinks.handleWanted(frame);
 /** Handles a `{ atom: "wiki-link-press", key, name }` message from the active reader frame. */
@@ -511,4 +565,7 @@ export const handleWikiLinkPress = (
 /** Registers the shell UI listener for resolved/unresolved wiki-link press outcomes (Sheet / bottom status). */
 export const onWikiLinkOutcome = (
   fn: ((outcome: Exclude<WikiLinkPressOutcome, { kind: "ignored" }>) => void) | null,
-): void => shellWikiLinks.setOutcomeListener(fn);
+): void => {
+  shellOutcomeListener = fn;
+  shellWikiLinks.setOutcomeListener(fn);
+};

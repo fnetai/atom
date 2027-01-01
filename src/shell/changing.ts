@@ -127,6 +127,8 @@ export interface Failure {
   retry?: boolean;
   /** Pressing again cannot change it: the sheet's action goes, and its way out says OK. */
   final?: boolean;
+  /** Target name is already taken in this folder (`atom.name_taken`). */
+  taken?: boolean;
 }
 
 export type Done = { atom: AtomSeen } | { failed: Failure };

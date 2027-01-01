@@ -187,7 +187,7 @@ https://atom.example.com/settings/<entry>             Settings, that entry open
 
 | | |
 | --- | --- |
-| Search by meaning | Storage, background `VecFiller`/`VecSync`, server `VecRuntime`, `POST /api/v1/ask`, and MCP `ask` are built in `the-meaning-and-relations.md` (no Settings or `⌘K` screen yet); relations and the Info sections (`"Links to"`, `"Linked from"`, `"Related"`) are built there; the Settings screen, `"Close in meaning"`, and the pressable link in the reader remain designed. Content search by `search: true` paths is built in `the-search.md` (SR1 to SR17). |
+| Search by meaning | Storage, background `VecFiller`/`VecSync`, server `VecRuntime`, `POST /api/v1/ask`, and MCP `ask` are built in `the-meaning-and-relations.md` (no Settings or `⌘K` screen yet); relations, the Info sections (`"Links to"`, `"Linked from"`, `"Related"`), and pressable note links in the reader are built there; the Settings screen and `"Close in meaning"` remain designed. Content search by `search: true` paths is built in `the-search.md` (SR1 to SR17). |
 | What waits for a person | Built in `the-asks.md` (AS1 to AS14), coordinated with the Flownet CLI. |
 | Making or changing a site in Sites | Sites shows; a host and an address are made as atoms are (W1), and in the inspector. Forms for them come with the forms of types. |
 | Recent atoms, favourites | They are what a person keeps of their own: when they come, they are atoms in the user's folder, not the browser's storage. |

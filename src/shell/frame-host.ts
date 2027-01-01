@@ -5,13 +5,14 @@
 // gets out, and at most one spare frame is kept warm for a verified built-in app (never
 // created while `document.hidden` is true).
 
+import { go } from "./address";
 import { api, currentGuard } from "./api";
 import { clearWikiLinkFrame, handleWikiLinkPress, handleWikiLinksWanted, markWikiLinkFrameDelivered, startWikiLinksForFrame } from "./frame-wiki-links";
 import { RETIRE_MS } from "./opening-load";
 import { onPanesChanged } from "./panes";
 import { prefsLoaded, setShowProperties, showProperties } from "./prefs";
 import { classifyChunkFailure, registerStaleBuildHooks, updateReloadNeeded } from "./stale-build";
-import { asking, editFrameActive, frameLeft, hasSpare, me, opened, registerFrameHooks, type App, type Opened, type OpenMode } from "./state";
+import { asking, editFrameActive, finding, frameLeft, hasSpare, me, opened, registerFrameHooks, type App, type Opened, type OpenMode } from "./state";
 import { asWords } from "./wording";
 
 /** Hidden retiring grace window for editing frames so a last blur draft can flush. */
@@ -624,6 +625,7 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
           }
         }
       },
+      onOpen: target => go({ place: "atoms", id: target.id }),
     });
   };
 
@@ -836,6 +838,32 @@ export function teardownFramesSync(): void {
   targetBox = null;
   frameLeft.value = null;
   everMounted.clear();
+}
+
+/** Returns keyboard focus to the last pressed wiki-link button inside the active built-in Markdown reader frame. */
+export function focusShownWikiLink(): void {
+  if (typeof document === "undefined") return;
+  if (document.querySelector("dialog[open]") !== null) return;
+  if (finding.value || asking.value !== null) return;
+  if (
+    shown === null ||
+    !shown.builtin ||
+    !shown.delivered ||
+    shown.loads !== 1 ||
+    shown.mode !== "read" ||
+    shown.atomType !== "atom.file.markdown" ||
+    !shown.el.isConnected
+  ) {
+    return;
+  }
+  shown.el.focus({ preventScroll: true });
+  if (document.activeElement === shown.el) {
+    try {
+      shown.el.contentWindow?.postMessage({ atom: "wiki-link-focus" }, "*");
+    } catch {
+      // ignore cross-frame post failure
+    }
+  }
 }
 
 registerFrameHooks({

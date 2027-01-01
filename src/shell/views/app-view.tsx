@@ -15,6 +15,7 @@ import { Banner, Button, IconButton, InfoIcon, LiveBanner, TopBar, Waiting } fro
 import { DraftBar } from "../ui/draft-bar";
 import { columns } from "../ui/layout";
 import { asWords } from "../wording";
+import { WikiLinkSlot } from "./wiki-link-slot";
 
 export function AppView({ opened: open }: { opened: Opened }) {
   const { app, atom, frame, back, mode, can_edit, builtin, draft } = open;
@@ -156,6 +157,7 @@ export function AppView({ opened: open }: { opened: Opened }) {
       ) : (
         <div ref={boxRef} class="app-frame-box" hidden={waiting} />
       )}
+      <WikiLinkSlot />
     </div>
   );
 }

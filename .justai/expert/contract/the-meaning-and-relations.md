@@ -15,10 +15,10 @@ summary: |
   GR1 to GR7 — **partially built**: Format 18 write-time edges, `ST8` link lines, background
   key-based waking, resumable sweep, daily round, outgoing `links`, `backlinks`, and `related`
   endpoints + MCP `atom_backlinks`/`atom_related`, Info sections (`"Links to"`, `"Linked from"`,
-  `"Related"`), Format 19 vector storage/`VectorIndex`/`vec-scan`/`embedder`/`passages`,
+  `"Related"`), pressable note links in the reader (`Create “<Name>”?` confirmation sheet and quiet
+  non-shifting bottom status), Format 19 vector storage/`VectorIndex`/`vec-scan`/`embedder`/`passages`,
   background `VecFiller`/`VecSync`, server `VecRuntime`, `POST /api/v1/ask`, and MCP `ask` are
-  built; Settings screen, `⌘K` meaning, and the pressable link in the reader remain designed, not
-  built).
+  built; Settings screen and `⌘K` meaning remain designed, not built).
   Written in a person's words first, with storage, privacy, fairness,
   and operational mechanics after. Covers what stays unchanged without a model, exact disk, memory,
   and time costs, everyone's exact Settings wording, what leaves the machine, turning it off in
@@ -80,15 +80,15 @@ queries:
 > and the resumable sweep, one-time `(text_by, text_via)` backfill, and daily round in `d4`)
 > alongside internal `text_by`/`text_via` columns on `atom` and `bin_atom`, plus read-only outgoing
 > `links`, `backlinks`, and `related` HTTP routes and MCP `atom_backlinks`/`atom_related` tools
-> (`d5`, `GR4`, `GR5`, `GR7`), plus the Inspector Info sections (`d6`). Format **19** adds derived
+> (`d5`, `GR4`, `GR5`, `GR7`), the Inspector Info sections (`d6`), and pressable note links in the
+> built-in Markdown reader (`d7`). Format **19** adds derived
 > vector storage (`atom_vec`, `vec_state`, `vec_queue` and their four indexes, write-tx queue hooks,
 > subtree delete/kept-out cleanup, and `ST8` exclusion) alongside the `VectorIndex`, `vec-scan`,
 > `embedder`, `passages`, background `VecFiller` / `VecSync`, and server `VecRuntime` lifecycle
 > (lazy native scanner with `vecScanTs` fallback, interactive question path, outage backoff,
 > `needs_consent` fail-closed local Ollama `/api/show` stop with bounded 30 s Settings-open check,
 > `vecDiskBytes`, and clean turn-off), plus `POST /api/v1/ask` and MCP `ask`. The Settings screen
-> (no UI to turn a model on yet), the `⌘K` "Close in meaning" box, and the pressable link in the
-> reader (`d7`) remain designed, not built. Rules `SM1`–`SM12` and `GR1`–`GR7` fix the promised
+> (no UI to turn a model on yet) and the `⌘K` "Close in meaning" box remain designed, not built. Rules `SM1`–`SM12` and `GR1`–`GR7` fix the promised
 > behaviour (for both the built parts and the remaining screens). They build on
 > `the-search.md` (`SR1`–`SR17`), `the-files.md` (`FL9`, `FL17`), `the-mcp-server.md` (`MC5`,
 > `MC8`–`MC10`), `the-cloud.md` (`CL1`–`CL16`), `the-store-and-its-upgrades.md` (`ST3`, `ST8`),
@@ -142,6 +142,20 @@ Nothing in Atom requires an embedding model:
   uses `?beyond=true` (omitting atoms already shown in `"Links to"` or `"Linked from"`, and atoms
   that are only in the same folder). Live updates refresh when the opened atom changes or on a live
   reset; a link added or removed from another note appears on the next opening of Info.
+- **Note links in the reader (`d7`; built):** `[[Name]]`, `[[Name|Display]]`, `![[Name]]`, and
+  `[[Plan#Goals]]` (resolving by `Plan` while displaying `Plan#Goals`) render as real native
+  buttons in reading order inside the built-in Markdown reader (skipping `code`, `pre`, `a`, and
+  the 501st unique key). The sandboxed frame requests links only when a note holds at least one
+  wiki-link and receives only `{ resolved, complete }`. Resolved links share the solid blue style
+  of Markdown links (`"<display>, opens note"`); unresolved links (missing and closed identically,
+  `"<display>, no note you can open"`) turn muted dashed only when `complete` is `true`. Pressing
+  an unresolved link asks the shell to re-check `/links` once; when the answer is complete, the
+  target is not a path link, and the person holds `atom.create` on the note's folder, the app's
+  `Sheet` opens with title *Create “<Name>”?* (without `.md`), returning focus to the pressed link
+  on Cancel and opening the new note in Edit on Create. Missing/closed targets without create
+  rights and path links show the quiet auto-dismissing bottom status *"There is no note you can
+  open for this link."* without shifting text; catching-up, incomplete, and failed answers keep
+  links un-dashed and show a quiet status without offering to create.
 
 ## What turning it on costs (disk measured; RAM estimated)
 

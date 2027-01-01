@@ -116,33 +116,33 @@ const You = lazyView(
   ),
 );
 const SettingsView = lazyView(() => import("./settings").then(m => m.Settings), [...ldCss, settingsCss, proofFieldsCss]);
-const AppView = lazyView(() => import("./app-view").then(m => m.AppView), [draftBarCss, appViewCss]);
+const AppView = lazyView(() => import("./app-view").then(m => m.AppView), [draftBarCss, appViewCss, sheetCss, undoToastCss]);
 const Find = lazyView(() => import("./find").then(m => m.Find), [emptyViewCss, partsCss, actionMenuCss, findCss], "quiet");
 /** SH13: the sheet that asks consent, only when an app asks it. */
 const Consent = lazyView<ComponentProps<typeof import("./consent").Consent>>(() => import("./consent").then(m => m.Consent), [sheetCss, consentCss]);
+const chunkNotice = (clear: () => void) => () => {
+  clear();
+  void classifyChunkFailure().then(k => {
+    if (k !== "signed_out" && k !== "updated") notice.value = { text: chunkFailureMessage(k), tone: "failure" };
+  });
+};
 /** AG11: global Stop all agents confirmation sheet, loaded only when opened. */
 const StopAllAgents = lazyView(
   () => import("./stop-all-agents").then(m => m.StopAllAgentsSheet),
   [sheetCss],
   "quiet",
-  () => {
+  chunkNotice(() => {
     stopAllOpen.value = false;
-    void classifyChunkFailure().then(k => {
-      if (k !== "signed_out" && k !== "updated") notice.value = { text: chunkFailureMessage(k), tone: "failure" };
-    });
-  },
+  }),
 );
 /** SC7: lazy command-opened "New note" / "Connect an agent" sheet (0 extra bytes in Home). */
 const CommandSheetView = lazyView(
   () => import("./home-sheets").then(m => m.CommandSheet),
   [sheetCss, fieldCss, formControlsCss, partsCss, newFileSheetCss],
   "quiet",
-  () => {
+  chunkNotice(() => {
     commandSheet.value = null;
-    void classifyChunkFailure().then(k => {
-      if (k !== "signed_out" && k !== "updated") notice.value = { text: chunkFailureMessage(k), tone: "failure" };
-    });
-  },
+  }),
 );
 
 const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);

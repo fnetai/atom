@@ -711,3 +711,247 @@ describe("frame-host wiki-link wiring & security gating (d7)", () => {
     }
   });
 });
+
+describe("apps/editor/wiki-links scanner & parser (d7)", () => {
+  interface WikiLinkParsed {
+    key: string;
+    name: string;
+    display: string;
+  }
+  interface WikiLinkMod {
+    WIKI_LINK_MAX_PER_NOTE: number;
+    parseWikiLinkInner(rawInner: string): WikiLinkParsed | null;
+    scanWikiLinksInText(text: string): Array<{ start: number; end: number; link: WikiLinkParsed }>;
+    hydrateWikiLinks(article: unknown, doc?: unknown): {
+      links: Array<{ el: { tagName: string; dataset: Record<string, string>; getAttribute(n: string): string | null; childNodes: Array<{ tagName?: string; textContent?: string | null }> }; key: string; name: string; display: string }>;
+    };
+    applyWikiLinksState(links: readonly unknown[], resolved: ReadonlySet<string>, complete: boolean): void;
+  }
+  async function loadEditorWikiLinks(): Promise<WikiLinkMod> {
+    const modPath = "../../apps/editor/wiki-links";
+    return (await import(modPath)) as WikiLinkMod;
+  }
+
+  test("parseWikiLinkInner resolves aliases, escaped pipes, heading fragments, Turkish folding, and rejects invalid targets", async () => {
+    const { parseWikiLinkInner, scanWikiLinksInText } = await loadEditorWikiLinks();
+
+    expect(parseWikiLinkInner("Plan")).toEqual({ key: "plan", name: "Plan", display: "Plan" });
+    expect(parseWikiLinkInner("Roadmap|next quarter")).toEqual({
+      key: "roadmap",
+      name: "Roadmap",
+      display: "next quarter",
+    });
+    expect(parseWikiLinkInner("Plan\\|the plan")).toEqual({
+      key: "plan",
+      name: "Plan",
+      display: "the plan",
+    });
+    expect(parseWikiLinkInner("Plan#Goals")).toEqual({
+      key: "plan",
+      name: "Plan",
+      display: "Plan#Goals",
+    });
+    expect(parseWikiLinkInner("Plan#Goals|the goals")).toEqual({
+      key: "plan",
+      name: "Plan",
+      display: "the goals",
+    });
+    expect(parseWikiLinkInner("İstanbul")).toEqual({
+      key: "istanbul",
+      name: "İstanbul",
+      display: "İstanbul",
+    });
+    expect(parseWikiLinkInner("sub/Notes")).toEqual({
+      key: "sub/notes",
+      name: "sub/Notes",
+      display: "sub/Notes",
+    });
+    expect(parseWikiLinkInner("/notes/Plan")).toEqual({
+      key: "/notes/plan",
+      name: "/notes/Plan",
+      display: "/notes/Plan",
+    });
+
+    for (const bad of [
+      "",
+      "   ",
+      "#sec",
+      "//example.com/a",
+      "https://example.com",
+      "mailto:hi@example.com",
+      "a//b",
+      "plans/",
+      "/",
+      "bad\nline",
+      "bad\x00char",
+      "a".repeat(256),
+      "bad\uD800pair",
+    ]) {
+      expect(parseWikiLinkInner(bad), `expected null for ${JSON.stringify(bad)}`).toBeNull();
+    }
+
+    const scanned = scanWikiLinksInText("See [[Plan]], ![[Diagram]], [[[Nested]]], and [[Plan#Goals]] (not [[ ]] or [[\nBreak]]).");
+    expect(scanned.map(s => s.link)).toEqual([
+      { key: "plan", name: "Plan", display: "Plan" },
+      { key: "diagram", name: "Diagram", display: "Diagram" },
+      { key: "[nested]", name: "[Nested]", display: "[Nested]" },
+      { key: "plan", name: "Plan", display: "Plan#Goals" },
+    ]);
+    // Leading `!` is consumed as part of the `![[Diagram]]` match span.
+    expect(scanned[1]!.start).toBe("See [[Plan]], ".length);
+    expect(scanned[1]!.end).toBe("See [[Plan]], ![[Diagram]]".length);
+  });
+
+  test("hydrateWikiLinks skips code/pre/a, caps unique keys at 500, avoids XSS, and applyWikiLinksState mutates in place", async () => {
+    const { applyWikiLinksState, hydrateWikiLinks, WIKI_LINK_MAX_PER_NOTE } = await loadEditorWikiLinks();
+
+    // Minimal fake DOM matching TreeWalker + createDocumentFragment + createElement semantics.
+    type FakeNode = {
+      nodeType: number;
+      tagName?: string;
+      nodeValue?: string | null;
+      parentNode: FakeNode | null;
+      childNodes: FakeNode[];
+      dataset?: Record<string, string>;
+      attrs?: Record<string, string>;
+      type?: string;
+      className?: string;
+      textContent?: string | null;
+      append(...nodes: FakeNode[]): void;
+      setAttribute(name: string, val: string): void;
+      getAttribute(name: string): string | null;
+      replaceChild(next: FakeNode, old: FakeNode): void;
+    };
+    const makeEl = (tag: string, parent: FakeNode | null = null): FakeNode => {
+      const el: FakeNode = {
+        nodeType: 1,
+        tagName: tag.toUpperCase(),
+        parentNode: parent,
+        childNodes: [],
+        dataset: {},
+        attrs: {},
+        append(...nodes: FakeNode[]) {
+          for (const n of nodes) {
+            if (n.nodeType === 11) {
+              for (const c of n.childNodes) {
+                c.parentNode = el;
+                el.childNodes.push(c);
+              }
+              n.childNodes = [];
+            } else {
+              n.parentNode = el;
+              el.childNodes.push(n);
+            }
+          }
+        },
+        setAttribute(name: string, val: string) {
+          el.attrs![name] = val;
+        },
+        getAttribute(name: string) {
+          return el.attrs![name] ?? null;
+        },
+        replaceChild(next: FakeNode, old: FakeNode) {
+          const idx = el.childNodes.indexOf(old);
+          if (idx < 0) return;
+          if (next.nodeType === 11) {
+            for (const c of next.childNodes) c.parentNode = el;
+            el.childNodes.splice(idx, 1, ...next.childNodes);
+            next.childNodes = [];
+          } else {
+            next.parentNode = el;
+            el.childNodes.splice(idx, 1, next);
+          }
+          old.parentNode = null;
+        },
+      };
+      return el;
+    };
+    const makeText = (value: string, parent: FakeNode | null = null): FakeNode => ({
+      nodeType: 3,
+      nodeValue: value,
+      parentNode: parent,
+      childNodes: [],
+      append() {},
+      setAttribute() {},
+      getAttribute: () => null,
+      replaceChild() {},
+    });
+    const fakeDoc = {
+      createElement: (tag: string) => makeEl(tag),
+      createTextNode: (v: string) => makeText(v),
+      createDocumentFragment: () => ({
+        nodeType: 11,
+        parentNode: null,
+        childNodes: [] as FakeNode[],
+        append(...nodes: FakeNode[]) {
+          this.childNodes.push(...nodes);
+        },
+        setAttribute() {},
+        getAttribute: () => null,
+        replaceChild() {},
+      }),
+      createTreeWalker(root: FakeNode, whatToShow: number) {
+        const list: FakeNode[] = [];
+        const walk = (n: FakeNode) => {
+          if (whatToShow === 4 && n.nodeType === 3) list.push(n);
+          for (const c of n.childNodes) walk(c);
+        };
+        walk(root);
+        let idx = 0;
+        return {
+          nextNode: () => (idx < list.length ? list[idx++]! : null),
+        };
+      },
+    };
+
+    const article = makeEl("article");
+    const p1 = makeEl("p", article);
+    p1.append(makeText("Open [[Plan]] and [[Budget]] and [[<img src=x onerror=alert(1)>]].", p1));
+    const code = makeEl("code", p1);
+    code.append(makeText("[[InCode]]", code));
+    p1.append(code);
+    const a = makeEl("a", p1);
+    a.append(makeText("[[InAnchor]]", a));
+    p1.append(a);
+    const pre = makeEl("pre", article);
+    pre.append(makeText("[[InPre]]", pre));
+    // 502 unique links to prove the 500-key cap leaves 501+ as plain text while repeating key 1 hydrates.
+    const many = makeEl("p", article);
+    const tokens = Array.from({ length: WIKI_LINK_MAX_PER_NOTE + 2 }, (_, i) => `[[n${i}]]`);
+    tokens.push("[[Plan]]");
+    many.append(makeText(tokens.join(" "), many));
+    article.append(p1, pre, many);
+
+    const { links } = hydrateWikiLinks(article, fakeDoc);
+    const uniqueKeys = new Set(links.map(l => l.key));
+    expect(uniqueKeys.size).toBe(WIKI_LINK_MAX_PER_NOTE);
+    expect(uniqueKeys.has("plan")).toBe(true);
+    expect(uniqueKeys.has("budget")).toBe(true);
+    expect(uniqueKeys.has("incode")).toBe(false);
+    expect(uniqueKeys.has("inanchor")).toBe(false);
+    expect(uniqueKeys.has("inpre")).toBe(false);
+    // Repeated [[Plan]] hydrated after key 500 because it shares an already-counted key.
+    expect(links.filter(l => l.key === "plan").length).toBe(2);
+    // Malicious link text is stored strictly as <bdi dir="auto">.textContent, never parsed as HTML.
+    const xssLink = links.find(l => l.key === "<img src=x onerror=alert(1)>")!;
+    expect(xssLink.el.tagName).toBe("BUTTON");
+    expect((xssLink.el as unknown as FakeNode).childNodes.length).toBe(1);
+    expect((xssLink.el as unknown as FakeNode).childNodes[0]!.tagName).toBe("BDI");
+    expect((xssLink.el as unknown as FakeNode).childNodes[0]!.textContent).toBe("<img src=x onerror=alert(1)>");
+    expect((xssLink.el as unknown as FakeNode).getAttribute("title")).toBeNull();
+
+    // Pending before complete; unresolved strictly when complete === true; same element identity.
+    const planEl = links[0]!.el;
+    expect(planEl.dataset.wikiState).toBe("pending");
+    applyWikiLinksState(links, new Set(["plan"]), false);
+    expect(links[0]!.el).toBe(planEl);
+    expect(links[0]!.el.dataset.wikiState).toBe("resolved");
+    expect(links[0]!.el.getAttribute("aria-label")).toBe("Plan, opens note");
+    expect(links[1]!.el.dataset.wikiState).toBe("pending");
+    expect(links[1]!.el.getAttribute("aria-label")).toBe("Budget, checking note link");
+
+    applyWikiLinksState(links, new Set(["plan"]), true);
+    expect(links[1]!.el.dataset.wikiState).toBe("unresolved");
+    expect(links[1]!.el.getAttribute("aria-label")).toBe("Budget, no note you can open");
+  });
+});
