@@ -1,0 +1,614 @@
+[
+  {
+    "id": 1,
+    "kind": "ask",
+    "q": "Before our script runs an install, can it work out which of npm, yarn or pnpm a project is using?",
+    "expect": [
+      "package-manager-detector.md"
+    ],
+    "why": "line 41: the `detect` API searches through the current directory for lock files"
+  },
+  {
+    "id": 2,
+    "kind": "ask",
+    "q": "Where is the proper place on Mac, Linux and Windows for our program to keep its settings files?",
+    "expect": [
+      "xdg-portable.md"
+    ],
+    "why": "line 51: configDir = xdg.config();"
+  },
+  {
+    "id": 3,
+    "kind": "ask",
+    "q": "Can our tool put a picture on the system's copy-and-paste buffer, and does that work on every operating system?",
+    "expect": [
+      "clipboardy.md"
+    ],
+    "why": "line 98: **Only supported on macOS.** On other platforms, this is a no-op."
+  },
+  {
+    "id": 4,
+    "kind": "ask",
+    "q": "If a login cookie carries no end date, how long is the user's session kept on the server side in Redis?",
+    "expect": [
+      "connect-redis.md"
+    ],
+    "why": "line 90: using the `ttl` option (default: `86400` seconds or one day)"
+  },
+  {
+    "id": 5,
+    "kind": "ask",
+    "q": "When we turn a raw size into something like megabytes, is one kilobyte counted as 1000 or 1024?",
+    "expect": [
+      "bytes.md"
+    ],
+    "why": "line 114: The units are in powers of two, not ten."
+  },
+  {
+    "id": 6,
+    "kind": "ask",
+    "q": "How can we find out whether something is already listening on a port before we start our server on it?",
+    "expect": [
+      "tcp-port-used.md"
+    ],
+    "why": "line 73: Checks if a TCP port is in use by attempting to connect"
+  },
+  {
+    "id": 7,
+    "kind": "ask",
+    "q": "What lets us run a TypeScript script straight away in Node without building it first?",
+    "expect": [
+      "jiti.md"
+    ],
+    "why": "line 38: CLI to quickly run any script with TypeScript"
+  },
+  {
+    "id": 8,
+    "kind": "ask",
+    "q": "While validating an object, can missing fields be filled in automatically with the current time or a running number?",
+    "expect": [
+      "ajv-keywords.md"
+    ],
+    "why": "line 588: This keyword allows to assign dynamic defaults to properties"
+  },
+  {
+    "id": 9,
+    "kind": "ask",
+    "q": "How do we stop scripts running in the page from reading our session cookie?",
+    "expect": [
+      "cookie.md"
+    ],
+    "why": "line 134: clients will not allow client-side JavaScript to see the cookie"
+  },
+  {
+    "id": 10,
+    "kind": "ask",
+    "q": "Our socket server sits behind nginx; how do we learn the real address of whoever connected?",
+    "expect": [
+      "ws.md"
+    ],
+    "why": "line 428: When the server runs behind a proxy like NGINX"
+  },
+  {
+    "id": 11,
+    "kind": "ask",
+    "q": "Two processes, maybe on different machines sharing a network drive, must never write the same file at once. What can we use?",
+    "expect": [
+      "proper-lockfile.md"
+    ],
+    "why": "line 17: An inter-process and inter-machine lockfile utility"
+  },
+  {
+    "id": 12,
+    "kind": "ask",
+    "q": "We want to scan a square barcode from camera frames in plain JavaScript. What form must the image data be in?",
+    "expect": [
+      "jsqr.md"
+    ],
+    "why": "line 60: An `Uint8ClampedArray` of RGBA pixel values"
+  },
+  {
+    "id": 13,
+    "kind": "ask",
+    "q": "How can we display a number exactly the way a given Excel cell format would show it?",
+    "expect": [
+      "ssf.md"
+    ],
+    "why": "line 33: formats `val` using the format `fmt`"
+  },
+  {
+    "id": 14,
+    "kind": "ask",
+    "q": "Our script should only process files that were modified since its last run. Is there something that remembers that for us?",
+    "expect": [
+      "file-entry-cache.md"
+    ],
+    "why": "line 95: will return only"
+  },
+  {
+    "id": 15,
+    "kind": "ask",
+    "q": "We need a very quick checksum for large data where security doesn't matter, fed a piece at a time. What do we have?",
+    "expect": [
+      "xxhash-wasm.md"
+    ],
+    "why": "line 120: `xxhash-wasm` supports a `crypto`-like streaming api"
+  },
+  {
+    "id": 16,
+    "kind": "ask",
+    "q": "A language model streams us an object that is still cut off halfway. How can we already read what has arrived?",
+    "expect": [
+      "partial-json.md"
+    ],
+    "why": "line 51: it's okay if a string is incomplete"
+  },
+  {
+    "id": 17,
+    "kind": "ask",
+    "q": "How do we keep very long numeric IDs from losing digits when we read them out of a JSON response?",
+    "expect": [
+      "json-bigint.md"
+    ],
+    "why": "line 6: JSON.parse/stringify with bigints support"
+  },
+  {
+    "id": 18,
+    "kind": "ask",
+    "q": "A user types a web address with accented or non-Latin letters. How do we get the plain ASCII form that name servers understand?",
+    "expect": [
+      "punycode.md",
+      "uri-js.md"
+    ],
+    "why": "line 75: Converts a lowercased Unicode string representing a domain name; uri-js.md line 92: convert IDNs (International Domain Names)"
+  },
+  {
+    "id": 19,
+    "kind": "ask",
+    "q": "From what the browser tells us about itself, how can we work out the visitor's operating system and type of device?",
+    "expect": [
+      "ua-parser-js.md",
+      "bowser.md"
+    ],
+    "why": "line 85: returns the device model, type, vendor; bowser.md line 2: browser/platform/engine detector"
+  },
+  {
+    "id": 20,
+    "kind": "ask",
+    "q": "How do we make the browser save a response as a file with a chosen name?",
+    "expect": [
+      "content-disposition.md"
+    ],
+    "why": "line 142: ### Send a file for download"
+  },
+  {
+    "id": 21,
+    "kind": "ask",
+    "q": "Which kind of version range should we put in package.json so a linter update doesn't suddenly break our build?",
+    "expect": [
+      "eslint.md"
+    ],
+    "why": "line 204: we recommend using the tilde"
+  },
+  {
+    "id": 22,
+    "kind": "ask",
+    "q": "We scope CSS class names per file, but the old stylesheets in certain folders must stay global. Can that be set?",
+    "expect": [
+      "postcss-modules.md"
+    ],
+    "why": "line 115: To define paths for global modules, use the `globalModulePaths` option"
+  },
+  {
+    "id": 23,
+    "kind": "ask",
+    "q": "Is there an easy way to keep a few values in the browser's built-in database without wrestling with its awkward API?",
+    "expect": [
+      "idb-keyval.md"
+    ],
+    "why": "line 5: super-simple promise-based keyval store implemented with IndexedDB"
+  },
+  {
+    "id": 24,
+    "kind": "ask",
+    "q": "How can we get a list of what was added, removed or changed between two versions of an object?",
+    "expect": [
+      "microdiff.md"
+    ],
+    "why": "line 56: There are three different types of changes"
+  },
+  {
+    "id": 25,
+    "kind": "ask",
+    "q": "How do we show a long-running command's transfer progress, with a total across all files, while fetching a whole folder over FTP?",
+    "expect": [
+      "basic-ftp.md"
+    ],
+    "why": "line 200: There is also a counter for all bytes transferred"
+  },
+  {
+    "id": 26,
+    "kind": "how",
+    "q": "Since we switched on response compression, live events sent to the browser sit on the server and arrive late or in clumps.",
+    "expect": [
+      "compression.md"
+    ],
+    "why": "line 254: does not work out of the box"
+  },
+  {
+    "id": 27,
+    "kind": "how",
+    "q": "After adding security headers, Safari keeps turning our local http://localhost dev site into https and it stops loading.",
+    "expect": [
+      "helmet.md"
+    ],
+    "why": "line 163: Safari will upgrade `http://localhost`"
+  },
+  {
+    "id": 28,
+    "kind": "how",
+    "q": "Connecting to SQL Server in a local Docker container fails because it doesn't accept the server's certificate.",
+    "expect": [
+      "tedious.md"
+    ],
+    "why": "line 84: often use self-signed certificates"
+  },
+  {
+    "id": 29,
+    "kind": "how",
+    "q": "Clients whose network cable was pulled still show as connected on our socket server long afterwards.",
+    "expect": [
+      "ws.md"
+    ],
+    "why": "line 442: way that keeps both the server and the client unaware"
+  },
+  {
+    "id": 30,
+    "kind": "how",
+    "q": "After we emptied our task queue, some awaited jobs never come back and the script just hangs.",
+    "expect": [
+      "p-queue.md"
+    ],
+    "why": "line 353: will **never settle** after calling `.clear()`"
+  },
+  {
+    "id": 31,
+    "kind": "how",
+    "q": "Every now and then a request on a reused connection dies with ECONNRESET because the server closed it just then.",
+    "expect": [
+      "agentkeepalive.md"
+    ],
+    "why": "line 161: the http client will throw a `ECONNRESET` error"
+  },
+  {
+    "id": 32,
+    "kind": "how",
+    "q": "Under load our outgoing fetch calls stall and connections run out, and we only ever read the response headers.",
+    "expect": [
+      "undici.md"
+    ],
+    "why": "line 552: always either consume or cancel the response body"
+  },
+  {
+    "id": 33,
+    "kind": "how",
+    "q": "Our cleanup pattern was meant to spare one image, yet it wiped the whole folder including that image's parent.",
+    "expect": [
+      "del.md"
+    ],
+    "why": "line 28: matches all children and *the parent*"
+  },
+  {
+    "id": 34,
+    "kind": "how",
+    "q": "Once bundled with webpack, our scheduled background job dies with \"Cannot find module daemon.js\".",
+    "expect": [
+      "node-cron.md"
+    ],
+    "why": "line 58: Otherwise the fork fails with"
+  },
+  {
+    "id": 35,
+    "kind": "how",
+    "q": "Google sign-in gave us a long-lived token the first time, but when the same user signs in again it is missing.",
+    "expect": [
+      "googleapis.md"
+    ],
+    "why": "line 208: is only returned on the first authorization"
+  },
+  {
+    "id": 36,
+    "kind": "how",
+    "q": "Two quick increments of a counter we keep in browser storage end up as 1 instead of 2.",
+    "expect": [
+      "idb-keyval.md"
+    ],
+    "why": "line 136: is risky, as both `get` and `set` are async"
+  },
+  {
+    "id": 37,
+    "kind": "how",
+    "q": "Adding a socket endpoint on an Express router crashes with \"router.ws is not a function\".",
+    "expect": [
+      "express-ws.md"
+    ],
+    "why": "line 19: router.ws is not a function"
+  },
+  {
+    "id": 38,
+    "kind": "how",
+    "q": "Installing a native addon started failing after the build machine moved to Python 3.12.",
+    "expect": [
+      "node-gyp.md"
+    ],
+    "why": "line 25: Python >= v3.12 requires"
+  },
+  {
+    "id": 39,
+    "kind": "how",
+    "q": "A file called É.txt is treated as ignored in our tool on the Linux server although git itself does not ignore it.",
+    "expect": [
+      "ignore.md"
+    ],
+    "why": "line 409: JavaScript's `i` flag folds Unicode"
+  },
+  {
+    "id": 40,
+    "kind": "how",
+    "q": "When we add a file stream to a form post, the computed content length leaves it out or errors.",
+    "expect": [
+      "form-data.md"
+    ],
+    "why": "line 349: DOESN'T calculate length for streams"
+  },
+  {
+    "id": 41,
+    "kind": "short",
+    "q": "resuming failed uploads",
+    "expect": [
+      "basic-ftp.md"
+    ],
+    "why": "line 139: To resume a failed upload"
+  },
+  {
+    "id": 42,
+    "kind": "short",
+    "q": "escaping template variables",
+    "expect": [
+      "mustache.md"
+    ],
+    "why": "line 105: All variables are HTML-escaped by default"
+  },
+  {
+    "id": 43,
+    "kind": "short",
+    "q": "wrapping long words",
+    "expect": [
+      "word-wrap.md"
+    ],
+    "why": "line 118: Break a word between any two letters"
+  },
+  {
+    "id": 44,
+    "kind": "short",
+    "q": "normalizing windows slashes",
+    "expect": [
+      "normalize-path.md"
+    ],
+    "why": "line 3: Normalize slashes in a file path"
+  },
+  {
+    "id": 45,
+    "kind": "short",
+    "q": "evicting idle resources",
+    "expect": [
+      "generic-pool.md"
+    ],
+    "why": "line 268: The pool has an evictor"
+  },
+  {
+    "id": 46,
+    "kind": "short",
+    "q": "disabled query sorting",
+    "expect": [
+      "query-string.md"
+    ],
+    "why": "line 205: `false` to disable sorting"
+  },
+  {
+    "id": 47,
+    "kind": "short",
+    "q": "skipping driver downloads",
+    "expect": [
+      "chromedriver.md"
+    ],
+    "why": "line 171: You may wish to skip the downloading"
+  },
+  {
+    "id": 48,
+    "kind": "short",
+    "q": "stripped block comments",
+    "expect": [
+      "strip-comments.md"
+    ],
+    "why": "line 3: Strip line and/or block comments"
+  },
+  {
+    "id": 49,
+    "kind": "short",
+    "q": "clearing config caches",
+    "expect": [
+      "cosmiconfig.md"
+    ],
+    "why": "line 594: cache-clearing methods"
+  },
+  {
+    "id": 50,
+    "kind": "short",
+    "q": "memoizing derived selectors",
+    "expect": [
+      "reselect.md"
+    ],
+    "why": "line 5: memoized \"selector\" functions"
+  },
+  {
+    "id": 51,
+    "kind": "named",
+    "q": "How long does Helmet tell browsers to stick to HTTPS by default in Strict-Transport-Security?",
+    "expect": [
+      "helmet.md"
+    ],
+    "why": "line 389: It defaults to 365 days"
+  },
+  {
+    "id": 52,
+    "kind": "named",
+    "q": "What status code does finalhandler send when err.status is outside the 4xx and 5xx range?",
+    "expect": [
+      "finalhandler.md"
+    ],
+    "why": "line 39: it will be set to 500"
+  },
+  {
+    "id": 53,
+    "kind": "named",
+    "q": "Which display mode does serve-index use when the view option is not set?",
+    "expect": [
+      "serve-index.md"
+    ],
+    "why": "line 89: Defaults to `tiles`"
+  },
+  {
+    "id": 54,
+    "kind": "named",
+    "q": "What is the default rangeLimit in braces?",
+    "expect": [
+      "braces.md"
+    ],
+    "why": "line 214: **Default**: `1000`"
+  },
+  {
+    "id": 55,
+    "kind": "named",
+    "q": "How many times does tmp try to get a unique filename before giving up?",
+    "expect": [
+      "tmp.md"
+    ],
+    "why": "line 380: before giving up, default `3`"
+  },
+  {
+    "id": 56,
+    "kind": "named",
+    "q": "With throws set to false, what does jsonfile's readFileSync give back for a file that cannot be parsed?",
+    "expect": [
+      "jsonfile.md"
+    ],
+    "why": "line 67: returns `null` for the object"
+  },
+  {
+    "id": 57,
+    "kind": "named",
+    "q": "What is the largest indentation JSON5.stringify accepts for a numeric space argument?",
+    "expect": [
+      "json5.md"
+    ],
+    "why": "line 172: capped at 10"
+  },
+  {
+    "id": 58,
+    "kind": "named",
+    "q": "Why would we change optionsSuccessStatus in the cors middleware?",
+    "expect": [
+      "cors.md"
+    ],
+    "why": "line 235: legacy browsers (IE11, various SmartTVs) choke"
+  },
+  {
+    "id": 59,
+    "kind": "named",
+    "q": "In safe-stable-stringify, what appears in place of objects nested deeper than maximumDepth?",
+    "expect": [
+      "safe-stable-stringify.md"
+    ],
+    "why": "line 63: `'[Object]'` and arrays as `'[Array]'`"
+  },
+  {
+    "id": 60,
+    "kind": "named",
+    "q": "Which JSON Schema target does zod-to-json-schema generate if we don't specify one?",
+    "expect": [
+      "zod-to-json-schema.md"
+    ],
+    "why": "line 117: Defaults to \"jsonSchema7\""
+  },
+  {
+    "id": 61,
+    "kind": "none",
+    "q": "When a user logs out, how can we make the token they already hold stop being accepted right away?",
+    "expect": [],
+    "why": "searched: revoke, revocation, blacklist, denylist, invalidate, logout, log out; jsonwebtoken.md has only a section on refreshing"
+  },
+  {
+    "id": 62,
+    "kind": "none",
+    "q": "How do we keep a reconnecting socket client on the same server instance behind our load balancer?",
+    "expect": [],
+    "why": "searched: sticky, affinity, load balanc, multiple instances, cluster; ws/express-ws cover one server only"
+  },
+  {
+    "id": 63,
+    "kind": "none",
+    "q": "What should we use to hash user passwords before storing them?",
+    "expect": [],
+    "why": "searched: password, bcrypt, argon, scrypt, pbkdf, salt"
+  },
+  {
+    "id": 64,
+    "kind": "none",
+    "q": "If the second insert fails, how do we roll back the first one in the same database transaction?",
+    "expect": [],
+    "why": "searched: transaction, rollback, roll back, savepoint; knex.md only links to a transactions guide"
+  },
+  {
+    "id": 65,
+    "kind": "none",
+    "q": "How do we refuse a caller who sends more than a hundred requests a minute to our HTTP API?",
+    "expect": [],
+    "why": "searched: rate limit, too many requests, 429, throttle; p-queue.md limits our own queued tasks only"
+  },
+  {
+    "id": 66,
+    "kind": "none",
+    "q": "How should we set up readiness and liveness checks for our service in Kubernetes?",
+    "expect": [],
+    "why": "searched: kubernetes, k8s, readiness, liveness, probe, health check"
+  },
+  {
+    "id": 67,
+    "kind": "none",
+    "q": "How can we switch a new feature on for only a tenth of our users without redeploying?",
+    "expect": [],
+    "why": "searched: feature flag, feature toggle, rollout"
+  },
+  {
+    "id": 68,
+    "kind": "none",
+    "q": "How do we send a push notification to a user's phone when a job finishes?",
+    "expect": [],
+    "why": "searched: push notification, APNs, FCM"
+  },
+  {
+    "id": 69,
+    "kind": "none",
+    "q": "Can edited components update in the running dev page without losing their state?",
+    "expect": [],
+    "why": "searched: hot module, HMR, live reload, fast refresh"
+  },
+  {
+    "id": 70,
+    "kind": "none",
+    "q": "How do we create smaller thumbnail versions of pictures that users upload?",
+    "expect": [],
+    "why": "searched: thumbnail, resize, image processing; qified.md only uses 'resizer' as a handler id"
+  }
+]
