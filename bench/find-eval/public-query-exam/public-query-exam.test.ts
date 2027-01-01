@@ -51,16 +51,17 @@ describe("SM17 public-docs offline query exam", () => {
         `heads=${report.head_slots}/${report.total_slots} distinct=${report.distinct_mean}`,
     );
 
-    // Baseline floors measured on origin/main @ 1b463eb7 (embeddinggemma-2:latest, 768d, q@24):
-    //   answerable(49): first=32, top3=45, top5=48, ns=9, cw1=13, acw=30
+    // Baseline floors measured on origin/main @ 1b463eb7 (embeddinggemma-2:latest, 768d, q@24)
+    // after adding multi-doc labels to d09/dp08 and exact frontmatter head_slots matching:
+    //   answerable(49): first=34, top3=46, top5=48, ns=9, cw1=11, acw=29
     //   unanswerable(7): ns=6, cw1=1, acw=1
-    //   weakest: task (4/5/6), heads=46/280 (r1=8), distinct_mean=3.38
+    //   weakest: symptom (4/5/7), heads=46/280 (r1=8), distinct_mean=3.38
     // Raise these floors as ranking, calibration, and graph changes improve retrieval.
-    expect(report.answerable.first!).toBeGreaterThanOrEqual(32);
-    expect(report.answerable.top3!).toBeGreaterThanOrEqual(45);
+    expect(report.answerable.first!).toBeGreaterThanOrEqual(34);
+    expect(report.answerable.top3!).toBeGreaterThanOrEqual(46);
     expect(report.answerable.top5!).toBeGreaterThanOrEqual(48);
-    expect(report.answerable.cw_top1).toBeLessThanOrEqual(13);
-    expect(report.answerable.any_cw).toBeLessThanOrEqual(30);
+    expect(report.answerable.cw_top1).toBeLessThanOrEqual(11);
+    expect(report.answerable.any_cw).toBeLessThanOrEqual(29);
     expect(report.unanswerable.cw_top1).toBeLessThanOrEqual(1);
     expect(report.weakest_register.top5).toBeGreaterThanOrEqual(6);
     expect(report.distinct_mean).toBeGreaterThanOrEqual(3.3);

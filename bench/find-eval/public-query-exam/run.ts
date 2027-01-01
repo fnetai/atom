@@ -8,7 +8,8 @@ import type { Id } from "../../../contract/model";
 import { snapshotOf } from "../../../contract/snapshot";
 import seedText from "../../../seed/system.yaml" with { type: "text" };
 import { Kernel } from "../../../src/kernel/kernel";
-import { QUERIES_MAX_PER_ATOM } from "../../../src/kernel/passages";
+import { cutPassages, PASSAGE_MAX_CP, PASSAGE_TEXT_BYTES_MAX, QUERIES_MAX_PER_ATOM } from "../../../src/kernel/passages";
+import { cutUtf8, projectFieldsText } from "../../../src/kernel/text";
 import { cosineSimilarity, quantizeInt8, unpackQuantizedVec } from "../../../src/kernel/vec/quantize";
 import type { VecModelState, VecRowInput } from "../../../src/kernel/vec-store";
 import { prepareFileDoc } from "../../../src/server/files/prepare";
@@ -78,6 +79,21 @@ function hexToBytes(hex: string): Uint8Array {
   return out;
 }
 
+function trimWholeParagraphs(text: string, maxCp = PASSAGE_MAX_CP): string {
+  if ([...text].length <= maxCp) return text;
+  const paras = text.split(/\n{2,}/);
+  const kept: string[] = [];
+  let cpUsed = 0;
+  for (const para of paras) {
+    const addCp = [...para].length + (kept.length > 0 ? 2 : 0);
+    if (cpUsed + addCp > maxCp) break;
+    kept.push(para);
+    cpUsed += addCp;
+  }
+  if (kept.length > 0) return kept.join("\n\n");
+  return [...text].slice(0, maxCp).join("");
+}
+
 export async function loadFrozenPublicExam() {
   const docsFile = JSON.parse(fs.readFileSync(DOCS_PATH, "utf8")) as { corpus_commit: string; docs: ExamDocRecord[] };
   const queriesFile = JSON.parse(fs.readFileSync(QUERIES_PATH, "utf8")) as { questions: ExamQueryRecord[] };
@@ -102,6 +118,8 @@ export async function runPublicQueryExam(opts: { readonly maxQueries?: number; r
 
     const idByRel = new Map<string, Id>();
     const relById = new Map<Id, string>();
+    const fieldsPassagesById = new Map<Id, Set<string>>();
+    const bodyPassagesById = new Map<Id, Set<string>>();
     const docIds: Id[] = [];
     for (let i = 0; i < docsFile.docs.length; i++) {
       const d = docsFile.docs[i]!;
@@ -110,7 +128,28 @@ export async function runPublicQueryExam(opts: { readonly maxQueries?: number; r
       idByRel.set(d.rel, atom.id);
       relById.set(atom.id, d.rel);
       docIds.push(atom.id);
+
+      const fieldsText = cutUtf8(projectFieldsText(doc.fields), PASSAGE_TEXT_BYTES_MAX);
+      const fieldsSet = new Set<string>();
+      if (fieldsText.length > 0) {
+        const fCut = cutPassages(fieldsText, { markdown: false, maxBytes: PASSAGE_TEXT_BYTES_MAX });
+        for (const p of fCut.passages) fieldsSet.add(trimWholeParagraphs(p.text));
+      }
+      const bodyText = cutUtf8(d.text, PASSAGE_TEXT_BYTES_MAX);
+      const bodySet = new Set<string>();
+      if (bodyText.length > 0) {
+        const bCut = cutPassages(bodyText, { markdown: true, maxBytes: PASSAGE_TEXT_BYTES_MAX });
+        for (const p of bCut.passages) bodySet.add(trimWholeParagraphs(p.text));
+      }
+      fieldsPassagesById.set(atom.id, fieldsSet);
+      bodyPassagesById.set(atom.id, bodySet);
     }
+    const isFrontmatterHead = (atomId: Id, heading: string, text: string): boolean => {
+      if (heading !== "") return false;
+      const fieldsSet = fieldsPassagesById.get(atomId);
+      const bodySet = bodyPassagesById.get(atomId);
+      return Boolean(fieldsSet?.has(text) && !bodySet?.has(text));
+    };
 
     const probePacked = slicePackedRecord(fixture, manifest.probe_vec_index);
     const probeUnpacked = unpackQuantizedVec(probePacked, manifest.dim)!;
@@ -263,17 +302,14 @@ export async function runPublicQueryExam(opts: { readonly maxQueries?: number; r
       const p1 = passages[0];
       const p1Expected = p1 ? expectSet.has(relById.get(p1.id) ?? "") : false;
       const distinctNotes = new Set(passages.map(p => p.id)).size;
-      // Note: `p.heading === ""` currently counts both synthetic frontmatter `fields` passages
-      // and any body passage standing before the first Markdown heading. The ranking change will
-      // switch this check to distinguish real frontmatter heads from untitled opening body text.
-      const headSlots = passages.filter(p => p.heading === "").length;
+      const headSlots = passages.filter(p => isFrontmatterHead(p.id, p.heading, p.text)).length;
       results.push({
         id: q.id,
         register: q.register,
         answerable: q.expect_answerable,
         rank: expRank >= 0 ? expRank + 1 : null,
         top1_sure: p1?.sure ?? null,
-        top1_head: p1 ? p1.heading === "" : false,
+        top1_head: p1 ? isFrontmatterHead(p1.id, p1.heading, p1.text) : false,
         nothing_sure: outcome.nothing_sure,
         cw_top1: Boolean(p1 && isSure(p1.sure) && !p1Expected),
         any_cw: passages.some(p => isSure(p.sure) && !expectSet.has(relById.get(p.id) ?? "")),

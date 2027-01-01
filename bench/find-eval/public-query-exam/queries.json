@@ -131,7 +131,8 @@
       "bucket": "paraphrase",
       "query": "one-line edit in a long note re-embeds only one passage",
       "expect_docs": [
-        ".justai/expert/contract/the-meaning-and-relations.md"
+        ".justai/expert/contract/the-meaning-and-relations.md",
+        ".justai/expert/plan/find-anything.md"
       ],
       "expect_anchors": [
         "SM6",
@@ -390,7 +391,8 @@
       "current_position": "Built as Settings › Search by meaning (local Ollama without A27, typed/private HTTP with A47, outside HTTPS with A27, Vault origin-bound API keys).",
       "expect_docs": [
         ".justai/expert/where-is-atom-today.md",
-        ".justai/expert/plan/find-anything.md"
+        ".justai/expert/plan/find-anything.md",
+        ".justai/expert/contract/the-meaning-and-relations.md"
       ],
       "stale_markers": [
         "package-store delivery"

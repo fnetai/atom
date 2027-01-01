@@ -19,9 +19,9 @@ Deterministic, model-free CI exam guarding search, ranking, calibration, and gra
 
 ## Baseline (`origin/main @ 1b463eb7`, `q@24`)
 
-- Answerable (`49`): `first=32`, `top3=45`, `top5=48`, `nothing_sure=9`, `cw_top1=13`, `any_cw=30`
+- Answerable (`49`): `first=34`, `top3=46`, `top5=48`, `nothing_sure=9`, `cw_top1=11`, `any_cw=29`
 - Unanswerable (`7`): `nothing_sure=6`, `cw_top1=1`, `any_cw=1`
-- Weakest register: `task` (`4/5/6`)
+- Weakest register: `symptom` (`4/5/7`)
 - `head_slots=46/280` (`r1=8`), `distinct_mean=3.38`
 
 ## Regenerating
