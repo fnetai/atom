@@ -34,6 +34,7 @@ import { NETWORK_FAILED } from "../common-words";
 import { binToast } from "../announce";
 import { actionDialog, atomMenu, prefetchChangingActions, selectionTargets, sheetOpen } from "../changing";
 import { go } from "../address";
+import { WikiLinkSlot } from "./wiki-link-slot";
 
 type AtomsBarMod = Pick<typeof import("./atoms-chrome"), "AtomsBar" | "activeFolderPath" | "useNewFolder">;
 let cachedBarMod: AtomsBarMod | null = null;
@@ -540,6 +541,7 @@ export function Atoms() {
       {body}
       {needFoot ? <LazyAtomsFoot /> : null}
       {needMenuHost ? <LazyAtomMenuHost /> : null}
+      <WikiLinkSlot />
     </>
   );
 }

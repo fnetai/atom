@@ -126,6 +126,55 @@ const MARKDOWN_CSS = `
   text-underline-offset: 2px;
 }
 
+.md-wiki-link {
+  appearance: none;
+  display: inline;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  line-height: inherit;
+  text-align: inherit;
+  text-decoration: none;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+
+.md-wiki-link[data-wiki-state="resolved"] {
+  color: var(--accent-ink);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+/* Unresolved link (missing or closed share the same appearance; shown only once answer is complete). */
+.md-wiki-link[data-wiki-state="unresolved"] {
+  color: var(--ink);
+  text-decoration: underline dashed color-mix(in srgb, var(--muted) 65%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .md-wiki-link[data-wiki-state="resolved"]:hover {
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    text-decoration-thickness: 2px;
+  }
+
+  .md-wiki-link[data-wiki-state="unresolved"]:hover {
+    text-decoration-color: var(--ink);
+    background: color-mix(in srgb, var(--ink) 6%, transparent);
+  }
+}
+
+.md-wiki-link:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: var(--hairline);
+  border-radius: var(--radius-control);
+}
+
 .md-preview img {
   max-width: 100%;
   height: auto;
@@ -635,6 +684,22 @@ const MARKDOWN_CSS = `
 
 /* Keep forced-colors last so equal-specificity rules cannot override it. */
 @media (forced-colors: active) {
+  .md-wiki-link[data-wiki-state="resolved"] {
+    color: LinkText;
+    text-decoration: underline;
+  }
+
+  .md-wiki-link[data-wiki-state="unresolved"] {
+    color: CanvasText;
+    text-decoration: underline dashed CanvasText;
+  }
+
+  .md-wiki-link:focus-visible {
+    outline: var(--focus-ring) solid Highlight;
+    outline-offset: var(--hairline);
+    border-radius: var(--radius-control);
+  }
+
   .md-preview h1:focus-visible,
   .md-preview h2:focus-visible,
   .md-preview h3:focus-visible,

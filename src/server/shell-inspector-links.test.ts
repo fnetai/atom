@@ -133,6 +133,8 @@ async function installFetchPatch(p: Page): Promise<void> {
     window.__linksMode = { kind: "live", reqs: [], done: 0 };
     window.fetch = async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      // Ignore the Markdown reader frame's own \`?kind=link\` lookup so this spy counts Inspector Info requests only.
+      if (/[?&]kind=link(?:&|$)/.test(url)) return window.__origLinksFetch(input, init);
       const m = url.match(/\\/api\\/v1\\/atoms\\/([^/]+)\\/(links|backlinks|related)(?:\\?.*)?$/);
       if (m) {
         const mode = window.__linksMode;

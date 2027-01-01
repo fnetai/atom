@@ -22,6 +22,7 @@ import {
 } from "./properties";
 import { createMarkdownRenderer, formatDisplayLinkUrl, HEADING_ID_PREFIX, slugifyHeading } from "./sanitize";
 import { ensureMarkdownStyles } from "./styles";
+import { applyWikiLinksState, hydrateWikiLinks, type WikiLinkNode } from "./wiki-links";
 
 function sliceChars(text: string, max: number): { text: string; truncated: boolean } {
   if (text.length <= max) return { text, truncated: false };
@@ -563,6 +564,11 @@ export function mountReadMarkdown(
   article.className = "md-preview";
   article.dataset.role = "preview-content";
 
+  let wikiLinks: WikiLinkNode[] = [];
+  let wikiLinkByEl = new WeakMap<HTMLButtonElement, WikiLinkNode>();
+  let lastPressedWikiLink: HTMLButtonElement | null = null;
+  let onParentMessage: ((event: MessageEvent) => void) | null = null;
+
   if (body.trim() === "") {
     if (entries.length === 0 && frontmatterError === null) {
       const empty = doc.createElement("p");
@@ -583,6 +589,11 @@ export function mountReadMarkdown(
       taken.add(slug);
       heading.id = `${HEADING_ID_PREFIX}${slug}`;
     }
+    if (parentOrigin !== null) {
+      const hydrated = hydrateWikiLinks(article, doc);
+      wikiLinks = hydrated.links;
+      wikiLinkByEl = hydrated.byElement;
+    }
   }
 
   if (propsSection !== null) {
@@ -591,6 +602,33 @@ export function mountReadMarkdown(
     root.append(linkBar, article);
   }
   container.append(root);
+
+  if (wikiLinks.length > 0 && parentOrigin !== null && win !== null) {
+    onParentMessage = (event: MessageEvent) => {
+      if (event.source !== win.parent || event.origin !== parentOrigin) return;
+      if (event.data?.atom === "wiki-links") {
+        const resolved = new Set<string>();
+        if (Array.isArray(event.data.resolved)) {
+          for (const item of event.data.resolved) {
+            if (typeof item === "string") resolved.add(item);
+          }
+        }
+        applyWikiLinksState(wikiLinks, resolved, event.data.complete === true);
+        return;
+      }
+      if (event.data?.atom === "wiki-link-focus") {
+        if (lastPressedWikiLink !== null && lastPressedWikiLink.isConnected) {
+          lastPressedWikiLink.focus({ preventScroll: true });
+        }
+      }
+    };
+    win.addEventListener("message", onParentMessage);
+    try {
+      win.parent?.postMessage({ atom: "wiki-links-wanted" }, parentOrigin);
+    } catch {
+      // ignore cross-frame post failure
+    }
+  }
 
   if (propsSection !== null) {
     scheduleMeasureClamps();
@@ -688,9 +726,28 @@ export function mountReadMarkdown(
     }
   });
 
-  // Single root handler refusing navigation for every `<a>` inside the reader (including middle-click and ⌘-click).
+  // Single root handler refusing navigation for every `<a>` inside the reader (including middle-click and ⌘-click)
+  // and forwarding primary presses on hydrated wiki-link buttons to the shell.
   function handleRootLinkEvent(event: MouseEvent): void {
     const targetEl = event.target instanceof Element ? event.target : null;
+    if (event.type === "click") {
+      const wikiBtn = targetEl?.closest("button.md-wiki-link") as HTMLButtonElement | null;
+      if (wikiBtn !== null && article.contains(wikiBtn)) {
+        const entry = wikiLinkByEl.get(wikiBtn);
+        if (entry === undefined) return;
+        event.preventDefault();
+        closeLinkBar(false);
+        lastPressedWikiLink = wikiBtn;
+        if (parentOrigin !== null) {
+          try {
+            win?.parent?.postMessage({ atom: "wiki-link-press", key: entry.key, name: entry.name }, parentOrigin);
+          } catch {
+            // ignore cross-frame post failure
+          }
+        }
+        return;
+      }
+    }
     const link = targetEl?.closest("a") as HTMLAnchorElement | null;
     if (link === null || !root.contains(link)) return;
     event.preventDefault();
@@ -738,6 +795,11 @@ export function mountReadMarkdown(
       }
       root.removeEventListener("click", handleRootLinkEvent);
       root.removeEventListener("auxclick", handleRootLinkEvent);
+      if (onParentMessage !== null && win !== null) {
+        win.removeEventListener("message", onParentMessage);
+        onParentMessage = null;
+      }
+      lastPressedWikiLink = null;
     },
   };
 }

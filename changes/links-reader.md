@@ -1,0 +1,1 @@
+- Notes show `[[Name]]` links as pressable links in the reader: existing notes open in blue, unresolved links appear dashed only once the answer is complete, and pressing an unresolved link offers to create the note in place when allowed or shows a quiet message at the bottom without moving the text.

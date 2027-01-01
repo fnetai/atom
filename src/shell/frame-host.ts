@@ -5,12 +5,14 @@
 // gets out, and at most one spare frame is kept warm for a verified built-in app (never
 // created while `document.hidden` is true).
 
+import { go } from "./address";
 import { api, currentGuard } from "./api";
+import { clearWikiLinkFrame, handleWikiLinkPress, handleWikiLinksWanted, markWikiLinkFrameDelivered, startWikiLinksForFrame } from "./frame-wiki-links";
 import { RETIRE_MS } from "./opening-load";
 import { onPanesChanged } from "./panes";
 import { prefsLoaded, setShowProperties, showProperties } from "./prefs";
 import { classifyChunkFailure, registerStaleBuildHooks, updateReloadNeeded } from "./stale-build";
-import { asking, editFrameActive, frameLeft, hasSpare, me, opened, registerFrameHooks, type App, type Opened, type OpenMode } from "./state";
+import { asking, editFrameActive, finding, frameLeft, hasSpare, me, opened, registerFrameHooks, type App, type Opened, type OpenMode } from "./state";
 import { asWords } from "./wording";
 
 /** Hidden retiring grace window for editing frames so a last blur draft can flush. */
@@ -201,6 +203,9 @@ function deliverProps(entry: FrameEntry, port: MessagePort, props: Record<string
     }
   };
   port.postMessage(props);
+  if (entry === shown && entry.builtin && entry.mode === "read" && entry.atomType === "atom.file.markdown") {
+    markWikiLinkFrameDelivered(entry.frame);
+  }
 }
 
 function syncGeometry(target: FrameEntry | null = shown): void {
@@ -252,6 +257,7 @@ function applyState(entry: FrameEntry): void {
 }
 
 function destroyEntry(entry: FrameEntry, sendLeave: boolean): void {
+  clearWikiLinkFrame(entry.frame);
   if (entry.retireTimer !== null) {
     clearTimeout(entry.retireTimer);
     entry.retireTimer = null;
@@ -270,6 +276,7 @@ function setSpare(next: FrameEntry | null): void {
 
 /** SH8, SH11: second load inside a frame tears it down immediately, leaves its token, and notifies the shell. */
 function handleSecondLoad(entry: FrameEntry): void {
+  clearWikiLinkFrame(entry.frame);
   const wasShown = shown === entry;
   if (shown === entry) setShown(null);
   if (wasShown) clearPendingFocusRequest();
@@ -351,6 +358,32 @@ function onWindowMessage(event: MessageEvent): void {
     ) {
       entry.showPropCount++;
       setShowProperties(event.data.on);
+    }
+    return;
+  }
+  if (event.data?.atom === "wiki-links-wanted") {
+    if (
+      entry === shown &&
+      entry.builtin &&
+      entry.delivered &&
+      entry.loads === 1 &&
+      entry.mode === "read" &&
+      entry.atomType === "atom.file.markdown"
+    ) {
+      void handleWikiLinksWanted(entry.frame);
+    }
+    return;
+  }
+  if (event.data?.atom === "wiki-link-press") {
+    if (
+      entry === shown &&
+      entry.builtin &&
+      entry.delivered &&
+      entry.loads === 1 &&
+      entry.mode === "read" &&
+      entry.atomType === "atom.file.markdown"
+    ) {
+      void handleWikiLinkPress(entry.frame, event.data.key, event.data.name);
     }
     return;
   }
@@ -442,6 +475,7 @@ function createIframeEntry(
 function retireOrRemoveShown(immediate: boolean): void {
   if (shown === null) return;
   const prev = shown;
+  clearWikiLinkFrame(prev.frame);
   setShown(null);
   if (!immediate && prev.mode === "edit") {
     // At most one retiring frame at a time: finish any earlier retiring frame first.
@@ -572,6 +606,29 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
     api: location.origin,
   };
 
+  const trackWikiLinks = isBuiltin && open.mode === "read" && open.atom.type === "atom.file.markdown";
+  const bindWikiLinks = (frame: string): void => {
+    if (!trackWikiLinks) {
+      clearWikiLinkFrame();
+      return;
+    }
+    startWikiLinksForFrame({
+      frame,
+      atomId: open.atom.id,
+      parentId: open.atom.parent_id,
+      postState: state => {
+        if (shown !== null && shown.frame === frame && shown.builtin && shown.delivered && shown.loads === 1) {
+          try {
+            shown.el.contentWindow?.postMessage({ atom: "wiki-links", resolved: state.resolved, complete: state.complete }, "*");
+          } catch {
+            // ignore cross-frame post failure
+          }
+        }
+      },
+      onOpen: target => go({ place: "atoms", id: target.id }),
+    });
+  };
+
   // SH8, SH9: adopt the spare in place (zero DOM move) ONLY when answered `frame === spare.frame`.
   if (spare !== null && spare.frame === open.frame && spare.loads <= 1) {
     const adopted = spare;
@@ -585,6 +642,7 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
     adopted.el.title = title;
     setShown(adopted);
     applyState(adopted);
+    bindWikiLinks(adopted.frame);
     if (adopted.readyPort !== null) {
       deliverProps(adopted, adopted.readyPort, props);
     } else {
@@ -610,6 +668,7 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
         pendingProps: props,
       }),
     );
+    bindWikiLinks(open.frame);
   }
 
   // Warm the next spare for verified built-in apps so the next open is instant.
@@ -724,6 +783,7 @@ function detachEntryForPageHide(entry: FrameEntry): void {
 
 /** Releases frames on real tab pagehide without cutting off an active edit frame's own pagehide draft flush. */
 function onShellPageHide(): void {
+  clearWikiLinkFrame();
   spareSeq++;
   clearPendingFocusRequest();
   if (shown !== null) {
@@ -752,6 +812,7 @@ function onShellPageHide(): void {
 
 /** Immediately tears down every frame (shown, retiring, spare) on sign-out or user switch. */
 export function teardownFramesSync(): void {
+  clearWikiLinkFrame();
   cancelPendingFlushes();
   spareSeq++;
   clearPendingFocusRequest();
@@ -777,6 +838,32 @@ export function teardownFramesSync(): void {
   targetBox = null;
   frameLeft.value = null;
   everMounted.clear();
+}
+
+/** Returns keyboard focus to the last pressed wiki-link button inside the active built-in Markdown reader frame. */
+export function focusShownWikiLink(): void {
+  if (typeof document === "undefined") return;
+  if (document.querySelector("dialog[open]") !== null) return;
+  if (finding.value || asking.value !== null) return;
+  if (
+    shown === null ||
+    !shown.builtin ||
+    !shown.delivered ||
+    shown.loads !== 1 ||
+    shown.mode !== "read" ||
+    shown.atomType !== "atom.file.markdown" ||
+    !shown.el.isConnected
+  ) {
+    return;
+  }
+  shown.el.focus({ preventScroll: true });
+  if (document.activeElement === shown.el) {
+    try {
+      shown.el.contentWindow?.postMessage({ atom: "wiki-link-focus" }, "*");
+    } catch {
+      // ignore cross-frame post failure
+    }
+  }
 }
 
 registerFrameHooks({
