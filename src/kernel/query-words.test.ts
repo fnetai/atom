@@ -238,9 +238,13 @@ describe("ask-words pure planner and BM25 scorer (SM3, SM5a)", () => {
     expect(summaryHits[0]!.text).not.toContain("secret-tag");
     expect(summaryHits[0]!.text).not.toContain("hidden door prompt");
 
-    // `tags` and `queries` are excluded from the fallback passage.
+    // `tags` are excluded completely; under SM15, `queries:` match at `low` certainty returning fallback properties (never the query text).
     expect(rankQueryWordPassages([cand], extractQueryWordPlan("secret-tag"), { limit: 5 })).toEqual([]);
-    expect(rankQueryWordPassages([cand], extractQueryWordPlan("hidden door prompt"), { limit: 5 })).toEqual([]);
+    const doorWordHits = rankQueryWordPassages([cand], extractQueryWordPlan("hidden door prompt"), { limit: 5 });
+    expect(doorWordHits.length).toBe(1);
+    expect(doorWordHits[0]!.sure).toBe("low");
+    expect(doorWordHits[0]!.text).toContain("Primary vendor contact for EU logistics");
+    expect(doorWordHits[0]!.text).not.toContain("hidden door prompt");
 
     // Does not double-count `state` when already present in the fallback passage:
     // its BM25 score matches a single-occurrence non-metadata token (`Rotterdam` / `logistics`).
@@ -256,6 +260,67 @@ describe("ask-words pure planner and BM25 scorer (SM3, SM5a)", () => {
     expect(extractQueryWordPlan("how we work").contentWords).toEqual(["work"]);
     expect(extractQueryWordPlan("find my keys").contentWords).toEqual(["find", "keys"]);
     expect(extractQueryWordPlan("keep secrets safe").contentWords).toEqual(["keep", "secrets", "safe"]);
+  });
+
+  test("SM15: reads up to 256 queries (32 KiB cap) at low certainty returning body text, ignoring 257+", () => {
+    const qs: string[] = [];
+    for (let i = 1; i <= 257; i++) {
+      if (i === 200) qs.push(`  - "amberqtwohundred unique phrase"`);
+      else if (i === 257) qs.push(`  - "beyondlimitqtwofiveseven phrase"`);
+      else qs.push(`  - "fillerquery_${i}"`);
+    }
+    const text = `---\nqueries:\n${qs.join("\n")}\n---\n\n# Overview\n\nActual body paragraph for the reader.\n`;
+    const doc = { name: "Doors.md", type: "atom.file.markdown", text };
+    const paths = [{ name: "text", parts: ["text"], kind: "string" as const }];
+    const cand = { id: "d1", path: ["u", "d1"], name: doc.name, type: doc.type, updated_at: "2027-01-01T00:00:00.000Z", doc, paths, nameEqualsQuery: false };
+
+    // 200th query finds the note via opening body passage at `low` certainty, zero frontmatter leak.
+    const hit200 = rankQueryWordPassages([cand], extractQueryWordPlan("amberqtwohundred unique phrase"), { limit: 5 });
+    expect(hit200.length).toBe(1);
+    expect(hit200[0]!.sure).toBe("low");
+    expect(hit200[0]!.text).toContain("Actual body paragraph for the reader.");
+    expect(hit200[0]!.text).not.toContain("amberqtwohundred");
+    expect(hit200[0]!.text).not.toContain("fillerquery_");
+
+    // 257th query is ignored.
+    expect(rankQueryWordPassages([cand], extractQueryWordPlan("beyondlimitqtwofiveseven"), { limit: 5 })).toEqual([]);
+
+    // Byte ceiling (32 KiB): entry after a 32 KiB prefix is not read even when index < 256.
+    const byteQs = Array.from({ length: 85 }, (_, i) => `  - "${"x".repeat(390)}_${i}"`); // 85 unique entries (~33.4 KiB > 32 KiB)
+    byteQs.push(`  - "pastbyteceilingtoken"`);
+    const byteDoc = { name: "BigDoors.md", type: "atom.file.markdown", text: `---\nqueries:\n${byteQs.join("\n")}\n---\n\n# Body\n\nSafe body.\n` };
+    const byteCand = { id: "d2", path: ["u", "d2"], name: byteDoc.name, type: byteDoc.type, updated_at: "2027-01-01T00:00:00.000Z", doc: byteDoc, paths, nameEqualsQuery: false };
+    expect(rankQueryWordPassages([byteCand], extractQueryWordPlan("pastbyteceilingtoken"), { limit: 5 })).toEqual([]);
+
+    // Existing body `middling` certainty is never downgraded when a frontmatter query also matches.
+    const bodyMatch = rankQueryWordPassages([cand], extractQueryWordPlan("actual body paragraph"), { limit: 5 });
+    expect(bodyMatch[0]!.sure).toBe("middling");
+    const bothMatch = rankQueryWordPassages([cand], extractQueryWordPlan("actual body amberqtwohundred"), { limit: 5 });
+    expect(bothMatch[0]!.sure).toBe("low");
+    const bodyWithBonus = {
+      ...cand,
+      doc: { ...doc, text: `---\nqueries:\n  - "actual body"\n---\n\n# Overview\n\nActual body paragraph for the reader.\n` },
+    };
+    const bodyBoth = rankQueryWordPassages([bodyWithBonus], extractQueryWordPlan("actual body"), { limit: 5 });
+    expect(bodyBoth[0]!.sure).toBe("middling");
+
+    // Mixed ASCII/uppercase (`I` -> `i`) and non-ASCII/Turkish/accented doors match identically.
+    const intlDoc = {
+      name: "Intl.md",
+      type: "atom.file.markdown",
+      text: `---\nqueries:\n  - "INVENTORY sync CHECK"\n  - "İstanbul café rehberi"\n---\n\n# Info\n\nGeneral note body.\n`,
+    };
+    const intlCand = { id: "d3", path: ["u", "d3"], name: intlDoc.name, type: intlDoc.type, updated_at: "2027-01-01T00:00:00.000Z", doc: intlDoc, paths, nameEqualsQuery: false };
+    const asciiUpperHit = rankQueryWordPassages([intlCand], extractQueryWordPlan("inventory check"), { limit: 5 });
+    expect(asciiUpperHit.length).toBe(1);
+    expect(asciiUpperHit[0]!.sure).toBe("low");
+    expect(asciiUpperHit[0]!.matchedWords).toBe(2);
+    expect(asciiUpperHit[0]!.text).toContain("General note body.");
+    const trHit = rankQueryWordPassages([intlCand], extractQueryWordPlan("istanbul cafe"), { limit: 5 });
+    expect(trHit.length).toBe(1);
+    expect(trHit[0]!.sure).toBe("low");
+    expect(trHit[0]!.matchedWords).toBe(2);
+    expect(trHit[0]!.text).toContain("General note body.");
   });
 });
 
@@ -515,6 +580,48 @@ async function runCommonAndInvarianceSuite(
   );
   expect(catRes.hits[0]?.id).toBe(catNote.id);
   expect(catRes.hits.find(h => h.id === eduNote.id)?.matchedWords).toBe(1);
+
+  // --- SM15 parity: 200th query found at low certainty with body text; 257th finds nothing ---
+  const doorLines = Array.from({ length: 257 }, (_, i) => {
+    const n = i + 1;
+    if (n === 200) return `  - "sm15twohundred${engine}"`;
+    if (n === 257) return `  - "sm15twofiveseven${engine}"`;
+    return `  - "sm15pad${n}"`;
+  });
+  const doorNote = await kernel.create(
+    {
+      parent_id: icFolder.id,
+      doc: {
+        name: `SM15Doors-${engine}.md`,
+        type: "atom.file.markdown",
+        text: `---\nqueries:\n${doorLines.join("\n")}\n---\n\n# Guide\n\nVisible SM15 body content.\n`,
+      },
+    },
+    rootUser,
+  );
+  const hit200 = await withSearchBounds({ placesMost: 0 }, () =>
+    kernel.queryWordSearchAs(rootUser, "atom.get", `sm15twohundred${engine}`, { limit: 5, place: { under: icFolder.id } }),
+  );
+  expect(hit200.hits.length).toBe(1);
+  expect(hit200.hits[0]!.id).toBe(doorNote.id);
+  expect(hit200.hits[0]!.sure).toBe("low");
+  expect(hit200.hits[0]!.text).toContain("Visible SM15 body content.");
+  expect(hit200.hits[0]!.text).not.toContain("sm15twohundred");
+
+  const miss257 = await withSearchBounds({ placesMost: 0 }, () =>
+    kernel.queryWordSearchAs(rootUser, "atom.get", `sm15twofiveseven${engine}`, { limit: 5, place: { under: icFolder.id } }),
+  );
+  expect(miss257.hits).toEqual([]);
+
+  // --- Supplementary-plane prefix upper bound (`\u{10FFFF}`) ---
+  const emojiNote = await kernel.create(
+    { parent_id: icFolder.id, doc: { name: `zz😀 ${engine}`, type: "atom.file.markdown", text: "# E\n\nPlain." } },
+    rootUser,
+  );
+  const emojiRes = await withSearchBounds({ placesMost: 0 }, () =>
+    kernel.queryWordSearchAs(rootUser, "atom.get", "zz", { limit: 5, place: { under: icFolder.id } }),
+  );
+  expect(emojiRes.hits.some(h => h.id === emojiNote.id)).toBe(true);
 }
 
 describe("queryWordSearchAs integration (SQLite + PostgreSQL parity)", () => {

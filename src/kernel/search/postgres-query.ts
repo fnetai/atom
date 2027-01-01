@@ -777,7 +777,7 @@ export async function queryWordSearchAsPg<R extends PgPartialRow, Who>(
       if (form.length === 0) continue;
       nameSlotIdxs.push(i);
       nameLoKeys.push(form);
-      nameHiKeys.push(form + "\uffff");
+      nameHiKeys.push(form + "\u{10FFFF}");
       if (!seenForm.has(form)) {
         seenForm.add(form);
         allFormsEscaped.push(escapePgRegex(form));

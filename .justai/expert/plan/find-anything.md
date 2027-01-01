@@ -65,7 +65,7 @@ queries:
 > `needs_consent` fail-closed `/api/show` guard, and question path), `POST /api/v1/query`, and MCP
 > `query` (step `f`), the Inspector Info sections (`d6`), and pressable note links in the reader
 > (`d7`), **Settings › Search by meaning**, and the `⌘K` "Close in meaning" box (step `g`) are built
-> (see `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM14`, `SM17`, and `GR1`–`GR7`).
+> (see `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM15`, `SM17`, and `GR1`–`GR7`).
 > Priority: **English first**, keeping existing `SC9` Turkish `I/ı/İ/i` folding and pluggable
 > embedder/model seams intact so other languages can follow without rework.
 
@@ -400,3 +400,20 @@ One calibration check remains before fixing defaults for additional models:
 1. Run a **fresh blind question set over documents other than our own** when certifying any new
    model's `(sure_high, sure_mid, sure_margin_floor, sure_margin_gap)` thresholds (and measure how
    `probe_vec` cosine moves across cold/warm and batch sizes).
+
+### `SM15` measurement: 24 meaning doors + 256 words doors
+
+Measured on the frozen public exam (`bench/find-eval/public-query-exam/`, `embeddinggemma-2:latest`,
+16 docs / 56 queries; `372` door vectors at `q@24` vs `809` at `q@256`, `+117.5%`):
+
+- **`q@24` baseline:** `34/47/48`, `nothing_sure=9`, `cw_top1=9`, `any_cw=29` (`un=6/7`).
+- **`q@256` baseline:** `33/48/48`, `nothing_sure=8`, `cw_top1=11`, `any_cw=30` (`un=6/7`) —
+  worse rank 1 and more confident-wrong hits for `+117.5%` door vectors.
+- **Hybrid (`24` meaning doors + `256` words doors, `bm25_low_only`):** meaning-on unchanged
+  (`34/47/48`, `ns=9`, `cw1=9`, `acw=29`), words-only improved rank 1 (`23/36/39` → `24/36/39`,
+  zero extra `cw`).
+- **Body-proximity door gate (left out):** gating door-triggered `middling` on
+  `bestBody >= sureMid - m` was a wash on the public exam (`0/9` `cw_top1` hits on `q@24` came from
+  `found_by: "queries"`; all 9 already had `bestBody >= sureMid`).
+- **Fair RAM eviction (left out):** not needed while meaning stays capped at the first `24` listed
+  doors per note.

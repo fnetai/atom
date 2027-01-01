@@ -192,7 +192,10 @@ export function vecPatchDoorCalibrationSqlite(
   const db = host.db;
   const currentGen = parseVecCounter(storeGet(db, VEC_STORE_KEYS.gen));
   const model = parseVecModelState(storeGet(db, VEC_STORE_KEYS.model));
-  if (currentGen !== expectedGen || model === null || !model.calibrated || model.door_mid !== undefined) {
+  if (currentGen !== expectedGen || model === null || model.door_mid !== undefined) {
+    return false;
+  }
+  if (!model.calibrated && (doorMid !== null || doorSpread !== null)) {
     return false;
   }
   const serialized = serializeVecModelState({

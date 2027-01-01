@@ -658,7 +658,7 @@ export async function queryWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
       for (let j = 0; j < nameTake; j++) addCand(nameRows[j]!.id, 0);
     }
     for (const sf of shortForms) {
-      const rangeRows = nameRangeStmt.all({ ...scopeParams, $lo: sf, $hi: sf + "\uffff", $limit: perWordCap + 1 });
+      const rangeRows = nameRangeStmt.all({ ...scopeParams, $lo: sf, $hi: sf + "\u{10FFFF}", $limit: perWordCap + 1 });
       const rOver = rangeRows.length > perWordCap;
       if (rOver) truncated = true;
       const rTake = rOver ? perWordCap : rangeRows.length;

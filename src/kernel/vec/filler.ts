@@ -1149,6 +1149,13 @@ export class VecFiller {
       }
     }
 
+    // SM13/SM15: uncalibrated beta.14 stores omitting `door_mid` record `null`/`null` + `recheck:`
+    // immediately with zero model or network calls so legacy `fields` rows still drop.
+    if (!meta.model.calibrated && meta.model.door_mid === undefined) {
+      await this.kernel.vecPatchDoorCalibration(meta.gen, null, null);
+      return "continue";
+    }
+
     const needsDoorUpgrade = meta.model.calibrated && meta.model.door_mid === undefined;
     const now = this.#now();
     if (now < this.#breakerUntilMs) {

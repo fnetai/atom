@@ -15,7 +15,14 @@
 import type { Id, JsonObject } from "../../contract/model";
 import { englishFormsOf, ftsSlotQueryOf, pgTsSlotQueryOf, type EnglishFormSlot } from "./english";
 import { fold, strip, wordsOf } from "./fold";
-import { cutPassages, formatBodyMetaValues, PASSAGE_TEXT_BYTES_MAX, projectFallbackFieldsText } from "./passages";
+import {
+  cutPassages,
+  formatBodyMetaValues,
+  PASSAGE_TEXT_BYTES_MAX,
+  projectFallbackFieldsText,
+  QUERIES_WORDS_BYTES_MAX,
+  QUERIES_WORDS_MAX_PER_ATOM,
+} from "./passages";
 import { cutUtf8, isMarkdownAtomType, type SearchPath } from "./text";
 
 /** SM2a: maximum code points accepted for a `query` input. */
@@ -226,11 +233,115 @@ function countSlotMatches(tokens: readonly string[], slots: readonly QueryWordSl
   return counts;
 }
 
+interface QueryDoorMatcher {
+  readonly slotCount: number;
+  readonly byForm: ReadonlyMap<string, number>;
+  readonly minLen: number;
+  readonly maxLen: number;
+  readonly firstChar: Uint8Array;
+}
+
+const isAsciiAlnum = (c: number): boolean =>
+  (c >= 0x61 && c <= 0x7a) || (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a);
+
+function buildQueryDoorMatcher(slots: readonly QueryWordSlot[]): QueryDoorMatcher {
+  const byForm = new Map<string, number>();
+  const firstChar = new Uint8Array(128);
+  let minLen = Infinity;
+  let maxLen = 0;
+  for (let i = 0; i < slots.length; i++) {
+    const bit = 1 << i;
+    for (const f of slots[i]!.forms) {
+      byForm.set(f, (byForm.get(f) ?? 0) | bit);
+      if (f.length < minLen) minLen = f.length;
+      if (f.length > maxLen) maxLen = f.length;
+      const c0 = f.charCodeAt(0);
+      if (c0 < 128) firstChar[c0] = 1;
+    }
+  }
+  return { slotCount: slots.length, byForm, minLen, maxLen, firstChar };
+}
+
+function bestQueryDoorMatch(
+  questions: readonly string[],
+  matcher: QueryDoorMatcher,
+): { matched: number; ratio: number } {
+  const { slotCount, byForm, minLen, maxLen, firstChar } = matcher;
+  let bestMatched = 0;
+  let bestRatio = 0;
+  for (let qIdx = 0; qIdx < questions.length; qIdx++) {
+    const q = questions[qIdx]!;
+    const len = q.length;
+    let nonAscii = false;
+    let mask = 0;
+    let tokCount = 0;
+    let i = 0;
+    // Zero-alloc ASCII fast path; falls back to `wordsOf(strip(q))` on any char code >= 0x80.
+    while (i < len) {
+      const c = q.charCodeAt(i);
+      if (c >= 0x80) {
+        nonAscii = true;
+        break;
+      }
+      if (!isAsciiAlnum(c)) {
+        i++;
+        continue;
+      }
+      const start = i;
+      let hasUpper = c >= 0x41 && c <= 0x5a;
+      const c0Lower = hasUpper ? c + 32 : c;
+      i++;
+      while (i < len) {
+        const ch = q.charCodeAt(i);
+        if (ch >= 0x80) {
+          nonAscii = true;
+          break;
+        }
+        if (!isAsciiAlnum(ch)) break;
+        if (ch >= 0x41 && ch <= 0x5a) hasUpper = true;
+        i++;
+      }
+      if (nonAscii) break;
+      tokCount++;
+      const tokLen = i - start;
+      if (tokLen >= minLen && tokLen <= maxLen && firstChar[c0Lower] === 1) {
+        const raw = q.slice(start, i);
+        const tok = hasUpper ? raw.toLowerCase() : raw;
+        mask |= byForm.get(tok) ?? 0;
+      }
+    }
+    if (nonAscii) {
+      const toks = wordsOf(strip(q));
+      tokCount = toks.length;
+      mask = 0;
+      for (let t = 0; t < toks.length; t++) {
+        mask |= byForm.get(toks[t]!) ?? 0;
+      }
+    }
+    if (mask === 0 || tokCount === 0) continue;
+    let matched = 0;
+    let m = mask;
+    while (m !== 0) {
+      m &= m - 1;
+      matched++;
+    }
+    const ratio = matched / tokCount;
+    if (matched > bestMatched || (matched === bestMatched && ratio > bestRatio)) {
+      bestMatched = matched;
+      bestRatio = ratio;
+      if (bestMatched === slotCount && bestRatio === 1) break;
+    }
+  }
+  return { matched: bestMatched, ratio: bestRatio };
+}
+
 function extractCandidatePassages(atom: QueryWordCandidateDoc): {
   passages: Array<{ heading: string; text: string; startU16: number; endU16: number; contentHash: Uint8Array }>;
+  questions: string[];
   usedFieldsFallback: boolean;
 } {
   const out: Array<{ heading: string; text: string; startU16: number; endU16: number; contentHash: Uint8Array }> = [];
+  const questions: string[] = [];
   const isMarkdown = isMarkdownAtomType(atom.type);
   let remainingBytes = PASSAGE_TEXT_BYTES_MAX;
   let fieldsPath: SearchPath | null = null;
@@ -262,10 +373,22 @@ function extractCandidatePassages(atom: QueryWordCandidateDoc): {
     remainingBytes -= Buffer.byteLength(bounded, "utf8");
     if (remainingBytes > 0) remainingBytes -= 2;
 
-    const cut = cutPassages(bounded, {
-      markdown: isMarkdown && path.name === "text",
-      maxBytes: PASSAGE_TEXT_BYTES_MAX,
-    });
+    const isMdText = isMarkdown && path.name === "text";
+    const cut = cutPassages(
+      bounded,
+      isMdText
+        ? {
+            markdown: true,
+            maxBytes: PASSAGE_TEXT_BYTES_MAX,
+            maxQueries: QUERIES_WORDS_MAX_PER_ATOM,
+            maxQueryBytes: QUERIES_WORDS_BYTES_MAX,
+            hashQuestions: false,
+          }
+        : { markdown: false, maxBytes: PASSAGE_TEXT_BYTES_MAX },
+    );
+    if (isMdText && cut.questions.length > 0) {
+      for (const q of cut.questions) questions.push(q.text);
+    }
     for (const p of cut.passages) {
       out.push({
         heading: p.heading,
@@ -294,11 +417,11 @@ function extractCandidatePassages(atom: QueryWordCandidateDoc): {
             contentHash: p.contentHash,
           });
         }
-        if (out.length > 0) return { passages: out, usedFieldsFallback: true };
+        if (out.length > 0) return { passages: out, questions, usedFieldsFallback: true };
       }
     }
   }
-  return { passages: out, usedFieldsFallback: false };
+  return { passages: out, questions, usedFieldsFallback: false };
 }
 
 /**
@@ -333,10 +456,13 @@ export function rankQueryWordPassages(
     readonly inNameOrHeading: boolean;
     readonly contentHash: Uint8Array | null;
     readonly isFieldsFallback: boolean;
+    readonly doorBonus: number;
+    readonly doorOnly: boolean;
   }
 
   const entries: PassageEntry[] = [];
   const docFreq = new Array<number>(plan.slots.length).fill(0);
+  const doorMatcher = buildQueryDoorMatcher(plan.slots);
 
   for (const atom of candidates) {
     const nameEquals = atom.nameEqualsQuery || matchesNameEquality(atom.name, plan);
@@ -344,7 +470,9 @@ export function rankQueryWordPassages(
     const nameHits = countSlotMatches(nameTokens, plan.slots);
     const nameHoldsAllWords = nameHits.every(c => c > 0);
     const nameHasSingleWord = plan.slots.length === 1 && nameHits[0]! > 0;
-    const { passages: rawPassages, usedFieldsFallback } = extractCandidatePassages(atom);
+    const { passages: rawPassages, questions, usedFieldsFallback } = extractCandidatePassages(atom);
+    const doorMatch = questions.length > 0 ? bestQueryDoorMatch(questions, doorMatcher) : { matched: 0, ratio: 0 };
+    const doorBonus = doorMatch.matched > 0 ? doorMatch.matched * (1 + doorMatch.ratio) : 0;
     // Avoid double-counting date/from/state when properties-only fallback already carries them in `p.text`.
     const metaValues = isMarkdownAtomType(atom.type) && !usedFieldsFallback ? formatBodyMetaValues(atom.doc) : "";
     const metaTokens = metaValues.length > 0 ? wordsOf(strip(metaValues)) : [];
@@ -375,11 +503,38 @@ export function rankQueryWordPassages(
           inNameOrHeading: nameHits.some(c => c > 0),
           contentHash: null,
           isFieldsFallback: false,
+          doorBonus,
+          doorOnly: false,
+        });
+      } else if (doorBonus > 0) {
+        const empty = new Array<number>(plan.slots.length).fill(0);
+        entries.push({
+          atom,
+          heading: "",
+          text: "",
+          startU16: 0,
+          endU16: 0,
+          nameEquals: false,
+          nameHits: empty,
+          headingHits: empty,
+          bodyHits: empty,
+          weightedLen: 1,
+          nameHoldsAllWords: false,
+          allWordsInPassage: false,
+          matchedWords: doorMatch.matched,
+          headingHasSingleWord: false,
+          nameHasSingleWord: false,
+          inNameOrHeading: false,
+          contentHash: null,
+          isFieldsFallback: false,
+          doorBonus,
+          doorOnly: true,
         });
       }
       continue;
     }
 
+    let atomMatched = false;
     for (const p of rawPassages) {
       const headingTokens = wordsOf(strip(p.heading));
       const bodyTokens = wordsOf(strip(p.text));
@@ -397,6 +552,7 @@ export function rankQueryWordPassages(
         }
       }
       if (!nameEquals && matchedAny === 0) continue;
+      atomMatched = true;
       entries.push({
         atom,
         heading: p.heading,
@@ -421,6 +577,37 @@ export function rankQueryWordPassages(
         inNameOrHeading: nameHits.some(c => c > 0) || headingHits.some(c => c > 0),
         contentHash: p.contentHash,
         isFieldsFallback: usedFieldsFallback,
+        doorBonus,
+        doorOnly: false,
+      });
+    }
+
+    // SM15 (`bm25_low_only`): when only frontmatter `queries:` matched (within 256 / 32 KiB),
+    // return the opening body passage with `sure: "low"`, never frontmatter text and never lifting `docFreq`.
+    if (!atomMatched && doorBonus > 0) {
+      const opening = rawPassages[0]!;
+      const empty = new Array<number>(plan.slots.length).fill(0);
+      entries.push({
+        atom,
+        heading: opening.heading,
+        text: opening.text,
+        startU16: opening.startU16,
+        endU16: opening.endU16,
+        nameEquals: false,
+        nameHits: empty,
+        headingHits: empty,
+        bodyHits: empty,
+        weightedLen: 1,
+        nameHoldsAllWords: false,
+        allWordsInPassage: false,
+        matchedWords: doorMatch.matched,
+        headingHasSingleWord: false,
+        nameHasSingleWord: false,
+        inNameOrHeading: false,
+        contentHash: opening.contentHash,
+        isFieldsFallback: usedFieldsFallback,
+        doorBonus,
+        doorOnly: true,
       });
     }
   }
@@ -435,19 +622,23 @@ export function rankQueryWordPassages(
   const idfs = docFreq.map(df => Math.log(1 + (totalDocs - df + 0.5) / (df + 0.5)));
 
   const scored: QueryWordPassageHit[] = entries.map(e => {
-    let bm25 = 0;
-    for (let i = 0; i < plan.slots.length; i++) {
-      const tf =
-        e.nameHits[i]! * BM25_NAME_WEIGHT +
-        e.headingHits[i]! * BM25_HEADING_WEIGHT +
-        e.bodyHits[i]! * BM25_BODY_WEIGHT;
-      if (tf <= 0) continue;
-      const denom = tf + BM25_K1 * (1 - BM25_B + BM25_B * (e.weightedLen / avgLen));
-      bm25 += idfs[i]! * ((tf * (BM25_K1 + 1)) / denom);
+    let bm25 = e.doorBonus;
+    if (!e.doorOnly) {
+      for (let i = 0; i < plan.slots.length; i++) {
+        const tf =
+          e.nameHits[i]! * BM25_NAME_WEIGHT +
+          e.headingHits[i]! * BM25_HEADING_WEIGHT +
+          e.bodyHits[i]! * BM25_BODY_WEIGHT;
+        if (tf <= 0) continue;
+        const denom = tf + BM25_K1 * (1 - BM25_B + BM25_B * (e.weightedLen / avgLen));
+        bm25 += idfs[i]! * ((tf * (BM25_K1 + 1)) / denom);
+      }
     }
 
     let sure: "high" | "middling" | "low";
-    if (e.nameEquals) {
+    if (e.doorOnly) {
+      sure = "low";
+    } else if (e.nameEquals) {
       sure = "high";
     } else if (e.nameHoldsAllWords) {
       sure = "middling";
