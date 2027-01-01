@@ -295,12 +295,22 @@ export async function runLinkDailySlice(
           }
         }
 
+        const edgeCountByFrom = new Map<Id, number>();
+        for (const [fromId, keys] of linksByFrom) edgeCountByFrom.set(fromId, keys.size);
+        const canInsertLink = (fromId: Id): boolean => {
+          const count = edgeCountByFrom.get(fromId) ?? 0;
+          if (count >= EDGE_CAP_PER_KIND) return false;
+          edgeCountByFrom.set(fromId, count + 1);
+          return true;
+        };
+
         if (nameEntries.length > 0) {
           const resolved = await resolveNameLinksBatch(tx, nameEntries);
           for (let i = 0; i < nameEntries.length; i++) {
             const toId = resolved[i]!;
             const entry = nameEntries[i]!;
             if (toId === null || entry.note.id === toId) continue;
+            if (!canInsertLink(entry.note.id)) continue;
             insertEdges.push({ from_id: entry.note.id, kind: "link", anchor_key: entry.link.key, to_id: toId });
             deletePending.push({ from_id: entry.note.id, key: entry.link.key });
           }
@@ -311,6 +321,7 @@ export async function runLinkDailySlice(
           const res = await resolvePathLinks(tx, job.asker, job.ctx, job.atom, job.links, budget);
           for (const [k, toId] of res.resolved) {
             if (toId === job.atom.id) continue;
+            if (!canInsertLink(job.atom.id)) break;
             insertEdges.push({ from_id: job.atom.id, kind: "link", anchor_key: k, to_id: toId });
             deletePending.push({ from_id: job.atom.id, key: k });
           }
@@ -363,6 +374,7 @@ export function openLinkDaily(
   let stopped = false;
   let running = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let wakePause: (() => void) | null = null;
   let inFlight: Promise<void> | null = null;
   let waiters: (() => void)[] = [];
 
@@ -371,6 +383,9 @@ export function openLinkDaily(
       clearTimeout(timer);
       timer = null;
     }
+    const wake = wakePause;
+    wakePause = null;
+    wake?.();
   };
 
   const finishWaiters = () => {
@@ -439,9 +454,15 @@ export function openLinkDaily(
         const restMs = Math.min(50, Math.max(0, Math.ceil(res.elapsedMs)));
         await new Promise<void>(resolve => {
           if (stopped) return resolve();
+          wakePause = () => {
+            wakePause = null;
+            resolve();
+          };
           timer = setTimeout(() => {
             timer = null;
-            resolve();
+            const done = wakePause;
+            wakePause = null;
+            done?.();
           }, restMs);
           timer.unref();
         });

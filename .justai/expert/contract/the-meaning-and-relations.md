@@ -12,10 +12,10 @@ tags:
 summary: |
   Contract rules for optional meaning search, relations (`atom_edge`, `atom_link_pending`,
   `link_wake`, backlinks, related atoms), and the `ask` tool (rules SM1 to SM12 and GR1 to GR7 —
-  **partially built**: Format 18 write-time edges, `ST8` link lines, and background key-based waking,
-  and Format 19 vector storage/`VectorIndex`/`vec-scan`/`embedder`/`passages` built; meaning search,
-  background filler, sweep, daily round, backlinks, related, Info sections, Settings screen, and
-  `ask` designed, not built). Written in a person's words first, with storage, privacy, fairness,
+  **partially built**: Format 18 write-time edges, `ST8` link lines, background key-based waking,
+  resumable sweep, and daily round, and Format 19 vector storage/`VectorIndex`/`vec-scan`/
+  `embedder`/`passages` built; meaning search, background filler, backlinks, related, Info sections,
+  Settings screen, and `ask` designed, not built). Written in a person's words first, with storage, privacy, fairness,
   and operational mechanics after. Covers what stays unchanged without a model, exact disk, memory,
   and time costs, everyone's exact Settings wording, what leaves the machine, turning it off in
   bounded steps, live passage-only `content_hash` freshness, `probe_vec` cosine weight checks,
@@ -65,14 +65,15 @@ queries:
 
 > **Status: Partially built.** Format **18** stores `'link'`, `'ref'`, and `'trigger'` edges (with
 > write-time sync, Bin link anchors including waiting links as `to_id = ''`, delete and kept-out
-> demotion, Copy carry-over, `ST8` link export/import lines, and background key-based waking in
-> `d3b`) alongside internal `text_by`/`text_via` columns on `atom` and `bin_atom`. Format **19**
-> adds derived vector storage (`atom_vec`, `vec_state`, `vec_queue` and their four indexes, write-tx
+> demotion, Copy carry-over, `ST8` link export/import lines, background key-based waking in `d3b`,
+> and the resumable sweep, one-time `(text_by, text_via)` backfill, and daily round in `d4`)
+> alongside internal `text_by`/`text_via` columns on `atom` and `bin_atom`. Format **19** adds
+> derived vector storage (`atom_vec`, `vec_state`, `vec_queue` and their four indexes, write-tx
 > queue hooks, subtree delete/kept-out cleanup, and `ST8` exclusion) alongside the `VectorIndex`,
 > `vec-scan`, `embedder`, and `passages` kernel modules. Meaning search itself (no way to turn a
 > model on yet, no "Close in meaning" in ⌘K), the background filler (`e5`), `ask`, the Settings
-> screen, background sweep and daily round (`d4`), backlinks and related endpoints (`d5`), and Info
-> sections (`d6`) remain designed, not built. Rules `SM1`–`SM12`
+> screen, backlinks and related endpoints (`d5`), and Info sections (`d6`) remain designed, not
+> built. Rules `SM1`–`SM12`
 > and `GR1`–`GR7` fix the promised behaviour before code begins. They build on
 > `the-search.md` (`SR1`–`SR17`), `the-files.md` (`FL9`, `FL17`), `the-mcp-server.md` (`MC5`,
 > `MC8`–`MC10`), `the-cloud.md` (`CL1`–`CL16`), `the-store-and-its-upgrades.md` (`ST3`, `ST8`),

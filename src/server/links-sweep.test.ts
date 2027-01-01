@@ -394,6 +394,59 @@ describe("GR1–GR3 (d4) link sweep, author backfill, and daily round", () => {
     }
   });
 
+  test("daily round enforces EDGE_CAP_PER_KIND=500 across multiple links in one slice and stop() exits during restMs pause", async () => {
+    const rig = await openRig("sqlite");
+    try {
+      const { kernel } = rig;
+      const alice = recordAsker({ user: rig.aliceId, how: "session" });
+      const capNote = (await createAtom(kernel, alice, gateway, {
+        parent_id: rig.sharedDir,
+        doc: { name: "CapNote", type: "atom", text: "[[CapT1]] [[CapT2]]" },
+      })) as any;
+      const t1 = await kernel.create({ parent_id: rig.sharedDir, doc: { name: "CapT1", type: "atom", text: "" } }, rig.aliceId);
+      const t2 = await kernel.create({ parent_id: rig.sharedDir, doc: { name: "CapT2", type: "atom", text: "" } }, rig.aliceId);
+      const dummyIds: string[] = [];
+      for (let i = 0; i < 499; i++) {
+        dummyIds.push(`capd_${String(i).padStart(4, "0")}`);
+      }
+      // Seed 499 existing `'link'` edges (with synthetic IDs) while capt1/capt2 remain pending.
+      await kernel.applyBulkEdgeOps({
+        insertEdges: dummyIds.map((toId, i) => ({ from_id: capNote.id, kind: "link" as const, anchor_key: `e${i}`, to_id: toId })),
+      });
+      expect(t1.id).toBeTruthy();
+      expect(t2.id).toBeTruthy();
+
+      const waker = openLinkWaker(kernel, silentLog);
+      try {
+        await runLinkDailySlice(kernel, waker, { now: () => 1_750_000_000_000 });
+        const edges = await kernel.edgesFrom([capNote.id], "link");
+        expect(edges.length).toBe(500);
+        expect((await kernel.pendingLinksFrom([capNote.id])).length).toBe(1);
+      } finally {
+        await waker.stop();
+      }
+
+      // Verify openLinkDaily.stop() resolves promptly even when called mid-round during an inter-slice pause.
+      for (let i = 0; i < 6; i++) {
+        await kernel.applyBulkEdgeOps({ insertPending: [{ from_id: capNote.id, key: `unmatched_stop_${i}` }] });
+      }
+      await kernel.setLinkSweepState({ dailyAt: 0, dailyCursor: "" });
+      const waker2 = openLinkWaker(kernel, silentLog);
+      const daily = openLinkDaily(kernel, waker2, silentLog, { keyBatchLimit: 1 });
+      try {
+        daily.kick();
+        await Promise.race([
+          daily.stop(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("daily.stop() hung")), 2000)),
+        ]);
+      } finally {
+        await waker2.stop();
+      }
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
   test("openLinkDaily stops cleanly with zero timers when atom_link_pending is empty (DI14)", async () => {
     const rig = await openRig("sqlite");
     try {

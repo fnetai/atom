@@ -248,9 +248,20 @@ export async function runLinkSweepSlice(
           desiredEdges.set(link.key, kept);
         }
       }
-      if (n.effectiveBy === null || n.effectiveBy === "" || authorInfo === null) continue;
+      const preserveExistingPending = () => {
+        for (const k of n.existingPending) {
+          if (n.parsed!.some(l => l.key === k) && !desiredEdges.has(k)) desiredPending.add(k);
+        }
+      };
+      if (n.effectiveBy === null || n.effectiveBy === "" || authorInfo === null) {
+        preserveExistingPending();
+        continue;
+      }
       const authorKey = `${n.effectiveBy}\0${n.effectiveVia ?? ""}`;
-      if (!authorInfo.askerByAuthor.has(authorKey)) continue;
+      if (!authorInfo.askerByAuthor.has(authorKey)) {
+        preserveExistingPending();
+        continue;
+      }
       let list = groupByAuthor.get(authorKey);
       if (list === undefined) {
         list = [];
@@ -276,7 +287,14 @@ export async function runLinkSweepSlice(
             precheckedPerms: permsMap.get(n.atom.id) ?? new Set(),
             scopeCache,
           });
-          if (!ok) continue;
+          if (!ok) {
+            const desiredEdges = desiredEdgesByNote.get(n.atom.id)!;
+            const desiredPending = desiredPendingByNote.get(n.atom.id)!;
+            for (const k of n.existingPending) {
+              if (n.parsed!.some(l => l.key === k) && !desiredEdges.has(k)) desiredPending.add(k);
+            }
+            continue;
+          }
           const desiredEdges = desiredEdgesByNote.get(n.atom.id)!;
           const desiredPending = desiredPendingByNote.get(n.atom.id)!;
           const notePaths: ParsedLink[] = [];
