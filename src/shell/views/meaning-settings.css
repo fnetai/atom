@@ -50,6 +50,16 @@
   min-width: 0;
 }
 
+.meaning-config-row .button.quiet {
+  padding-inline-start: 0;
+  padding-inline-end: 0;
+}
+
+.meaning-sheet-link .button.quiet {
+  padding-inline-start: 0;
+  padding-inline-end: 0;
+}
+
 .meaning-actions {
   display: flex;
   align-items: center;

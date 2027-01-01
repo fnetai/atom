@@ -240,7 +240,7 @@ function ProbeSheet({
             ? "This model sends your atoms and what you search for to a service outside this avioos."
             : "Your text stays in this avioos."}
         </p>
-        <div>
+        <div class="meaning-sheet-link">
           <Button kind="quiet" disabled={busy} onClick={onOpenOther}>
             Use another service…
           </Button>
@@ -278,7 +278,7 @@ function ProbeSheet({
             {copied ? "Copied" : "Copy"}
           </Button>
         </div>
-        <div>
+        <div class="meaning-sheet-link">
           <Button kind="quiet" disabled={busy} onClick={onOpenOther}>
             Use another service…
           </Button>
@@ -506,7 +506,7 @@ function OutsideSheet({
             setFormErr("");
           }}
         />
-        <div>
+        <div class="meaning-sheet-link">
           <Button kind="quiet" disabled={busy} onClick={() => void openLocalOllama()}>
             Use Ollama on this computer…
           </Button>

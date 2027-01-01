@@ -10,6 +10,15 @@ import { Banner, Button, Waiting } from "../ui/components";
 import { said } from "../words";
 import type { MeaningSheetState, ProbeResult } from "./meaning-sheets";
 
+function formatApproxMb(bytes: number, capitalize = false): string {
+  const lead = capitalize ? "About" : "about";
+  const less = capitalize ? "Less" : "less";
+  if (bytes <= 0) return "0 MB";
+  const mb = bytes / 1_000_000;
+  if (mb < 1) return `${less} than 1 MB`;
+  return `${lead} ${formatCount(Math.round(mb))} MB`;
+}
+
 function formatDecimalMb(bytes: number): string {
   if (bytes <= 0) return "0 MB";
   const mb = bytes / 1_000_000;
@@ -260,7 +269,7 @@ export function MeaningDetail({ isAdmin }: { isAdmin: boolean }) {
           : "Preparing atoms";
       const eta = formatEta(s.etaSeconds);
       const line1 = eta ? `${progress} · ${eta}` : progress;
-      const diskLine = s.diskBytes > 0 ? `About ${formatDecimalMb(s.diskBytes)} on disk` : null;
+      const diskLine = s.diskBytes > 0 ? `${formatApproxMb(s.diskBytes, true)} on disk` : null;
       return (
         <div class="meaning-card">
           <p class="meaning-title">Preparing atoms for search by meaning. Search by words works normally meanwhile.</p>
@@ -372,7 +381,7 @@ export function MeaningDetail({ isAdmin }: { isAdmin: boolean }) {
           ? `Search by meaning is on. ${disclosureLine("local_other")}`
           : "Search by meaning is on. Your text stays in this avioos.";
     const readyCount = s.ready !== null ? `${formatCount(s.ready)} ${s.ready === 1 ? "atom" : "atoms"} ready` : null;
-    const sizeLine = `About ${formatDecimalMb(s.diskBytes)} on disk · About ${formatDecimalMb(s.memoryBytes)} in memory`;
+    const sizeLine = `${formatApproxMb(s.diskBytes, true)} on disk · ${formatApproxMb(s.memoryBytes)} in memory`;
     return (
       <div class="meaning-card">
         <p class="meaning-title">{headline}</p>
