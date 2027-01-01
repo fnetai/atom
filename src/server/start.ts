@@ -63,6 +63,10 @@ import { protectedRoutes } from "./protected";
 import { SearchRate } from "./search/find";
 import { searchRoutes } from "./search/routes";
 import { openSweeper, type Sweeper } from "./search/sweep";
+import { openLinkDaily, type LinkDaily } from "./links/daily";
+import { linkRoutes } from "./links/routes";
+import { openLinkSweeper, type LinkSweeper } from "./links/sweep";
+import { openLinkWaker, type LinkWaker } from "./links/wake";
 import { openMcp, type McpHub, type McpOptions } from "./mcp/server";
 import { configureAgentRate, type AgentRateOptions } from "./agents/rate";
 import { framed } from "./apps/frames";
@@ -121,6 +125,12 @@ export interface Started extends Serving {
   mcp: McpHub;
   /** SR5: background text-index sweeper for type search-path changes. */
   sweeper: Sweeper;
+  /** GR2 (d3b), DI14: background key-based link waker (0 timers at idle). */
+  linkWaker: LinkWaker;
+  /** GR3 (d4), DI14: resumable background link/ref/trigger sweeper (0 timers at idle). */
+  linkSweeper: LinkSweeper;
+  /** GR2 (d4), DI14: once-per-day-per-database link round (0 timers while `atom_link_pending` is empty). */
+  linkDaily: LinkDaily;
   /** DI9: daily installation-wide update checker. */
   updates: UpdatesController;
   /** CL10: PostgreSQL `process_state` cluster sync (no-op on SQLite). */
@@ -161,7 +171,7 @@ export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   /** For tests: live-updates timing and cap overrides (LV1 to LV10, AC6, CL15). */
   watch?: { lookMs?: number; heartbeatMs?: number; batchMs?: number; activityThrottleMs?: number; guardMs?: number; stallMs?: number; maxConnsPerUser?: number; maxConnsTotal?: number };
   /** For tests: MCP timing, rate, and cap overrides (MC1 to MC12). */
-  mcp?: Omit<McpOptions, "kernel" | "log" | "searchRate">;
+  mcp?: Omit<McpOptions, "kernel" | "log" | "searchRate" | "linksRate">;
   /** For tests: AG17 agent rate clock and limit overrides. */
   agents?: AgentRateOptions;
   /** For tests: SH22 opened-tracking dwell/coalesce/cap overrides. */
@@ -453,6 +463,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const runs = openRuns({ kernel, flows, log, now: clock, most: settings.runs, days: settings.runDays, longest: LONGEST_FIRING_MS, lookMs: options.fires?.lookMs });
     cleanup.push(() => runs.stop());
     // AG9, AG10, DI14: held calls sweeper (0 timers at idle; armed only while calls wait or allow).
+    const linkWaker = openLinkWaker(kernel, log, { now: clock });
+    cleanup.push(() => linkWaker.stop());
     const heldCalls = openHeldCalls({
       kernel,
       log,
@@ -493,6 +505,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const passiveAsking = recordedBy(options.askedBy) ?? ((req: Request) => askerOf(gate, req, true));
     // SR11: shared per-principal search rate limiter across `/api/v1/search`, MCP `atom_search`, and MCP `grep`.
     const searchRate = new SearchRate(options.flows?.now);
+    // GR4/GR5: separate per-principal rate limiter for `/api/v1/atoms/:id/{links,backlinks,related}` and MCP `atom_backlinks`/`atom_related`.
+    const linksRate = new SearchRate(options.flows?.now);
     // #297: shared 1-at-a-time per-user copy guard across REST `/api/v1/atoms/:id/copy` and MCP `atom_copy`.
     const copyGuard = openCopyGuard();
     // Per-person listing fairness gate shared by HTTP listings, search, and MCP.
@@ -570,6 +584,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked, now: clock, opened: openedTracker }),
       protectedRoutes({ kernel, key: key.key, askerOf: asking, now: options.flows?.now ?? clock }),
       searchRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker), options.flows?.now, searchRate, agentReads, listGate),
+      linkRoutes(kernel, asking, linksRate, agentReads, listGate),
       options.routes ?? {},
     );
     // GW3, GW7: a request under a host of the gateway is asked by its token or by the guest: its cookie is not read.
@@ -606,6 +621,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       ephemeral: gate.ephemeral,
       onTooNew: startingServer !== null ? () => startingServer.markTooNew() : undefined,
       searchRate,
+      linksRate,
       gateway,
       flows,
       runs,
@@ -662,6 +678,10 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const following = openFollows({ kernel, flows, runs, log, now: clock, longest: LONGEST_FIRING_MS, lookMs: options.fires?.lookMs, kept: options.changesKept });
     // SR5: finish any text-index sweep another Atom left, and sweep after future type search-path changes.
     const sweeper = openSweeper(kernel, log);
+    // GR3 (d4): finish any link sweep left unfinished or triggered by parser/ST8 change (0 timers at idle).
+    const linkSweeper = openLinkSweeper(kernel, log, { now: clock });
+    // GR2 (d4), DI14: once-per-day-per-database link round (0 timers while `atom_link_pending` is empty).
+    const linkDaily = openLinkDaily(kernel, linkWaker, log, { now: clock });
     await Promise.all([runs.ready, fires.ready, following.ready, heldCalls.ready]);
     return {
       ...serving,
@@ -678,6 +698,9 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       watch,
       mcp,
       sweeper,
+      linkWaker,
+      linkSweeper,
+      linkDaily,
       updates,
       processStateSync,
       heldCalls,
@@ -695,6 +718,9 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
         updates.stop();
         await Promise.all([
           sweeper.stop(),
+          linkSweeper.stop(),
+          linkDaily.stop(),
+          linkWaker.stop(),
           fires.stop(),
           following.stop(),
           runs.stop(),

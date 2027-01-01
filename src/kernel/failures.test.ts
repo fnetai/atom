@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError } from "../../contract/model";
-import { nameOf } from "./failures";
+import { isTransientStoreError, nameOf } from "./failures";
 import { Kernel } from "./kernel";
 
 /** What the store itself throws for `sql`, on a store the kernel made. */
@@ -125,5 +125,41 @@ describe("kernel: failures", () => {
       expect((caught as AtomError).cause).toBeDefined();
     }
     rmSync(folder, { recursive: true, force: true });
+  });
+
+  test("isTransientStoreError detects PG SQLSTATEs in errno, ERR_POSTGRES_*, SQLITE_FULL/IOERR, causes, and rejects logic errors", () => {
+    // True cases (direct and via cause, matching Bun.SQL shapes)
+    expect(isTransientStoreError(new AtomError("store.busy"))).toBe(true);
+    expect(isTransientStoreError(Object.assign(new Error("restart"), { code: "ERR_POSTGRES_SERVER_ERROR", errno: "57P01" }))).toBe(true);
+    expect(isTransientStoreError(Object.assign(new Error("conn lost"), { code: "ERR_POSTGRES_SERVER_ERROR", errno: "08006" }))).toBe(true);
+    expect(isTransientStoreError(Object.assign(new Error("too many"), { code: "ERR_POSTGRES_SERVER_ERROR", errno: "53300" }))).toBe(true);
+    expect(isTransientStoreError(Object.assign(new Error("closed"), { code: "ERR_POSTGRES_CONNECTION_CLOSED" }))).toBe(true);
+    expect(isTransientStoreError(Object.assign(new Error("timeout"), { code: "ERR_POSTGRES_CONNECTION_TIMEOUT" }))).toBe(true);
+    expect(isTransientStoreError(Object.assign(new Error("full"), { code: "SQLITE_FULL" }))).toBe(true);
+    expect(isTransientStoreError(Object.assign(new Error("io"), { code: "SQLITE_IOERR_WRITE" }))).toBe(true);
+    expect(isTransientStoreError(Object.assign(new Error("reset"), { code: "ECONNRESET" }))).toBe(true);
+    // Wrapped inside AtomError("store.failed") cause (as nameOf does!)
+    const rawPg = Object.assign(new Error("terminating connection"), { code: "ERR_POSTGRES_SERVER_ERROR", errno: "57P01" });
+    expect(isTransientStoreError(nameOf(rawPg))).toBe(true);
+    // Cyclic cause chain and hostile getter never throw.
+    const cyc: Record<string, unknown> = { message: "nope" };
+    cyc.cause = cyc;
+    expect(isTransientStoreError(cyc)).toBe(false);
+    expect(
+      isTransientStoreError(
+        new Proxy(
+          {},
+          {
+            get() {
+              throw new Error("boom");
+            },
+          },
+        ),
+      ),
+    ).toBe(false);
+    // False cases (data/logic errors)
+    expect(isTransientStoreError(Object.assign(new Error("bad syntax"), { code: "ERR_POSTGRES_SERVER_ERROR", errno: "22P02" }))).toBe(false);
+    expect(isTransientStoreError(new TypeError("bug in code"))).toBe(false);
+    expect(isTransientStoreError(new AtomError("store.failed", "corrupt"))).toBe(false);
   });
 });

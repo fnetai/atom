@@ -54,6 +54,48 @@ function said(error: unknown): { code: string; errno: string | null; constraint:
   }
 }
 
+const TRANSIENT_NET_CODES = new Set(["ECONNRESET", "ECONNREFUSED", "EPIPE", "ETIMEDOUT", "ENOTFOUND"]);
+
+/**
+ * CL1, CL3, GR2–GR3: true when an error indicates the store or connection itself is temporarily
+ * unavailable (so background workers must wait and retry rather than skip a note or item).
+ * Checks `error` and its `.cause` chain safely without letting hostile getters throw.
+ */
+export function isTransientStoreError(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let cur: unknown = error;
+  while (cur !== null && typeof cur === "object" && !seen.has(cur)) {
+    seen.add(cur);
+    if (cur instanceof AtomError && cur.code === "store.busy") return true;
+    const read = said(cur);
+    if (read !== null) {
+      const { code, errno, message } = read;
+      if (errno !== null && (errno.startsWith("08") || errno.startsWith("57P") || errno.startsWith("53"))) return true;
+      if (code.startsWith("ERR_POSTGRES_") && code !== "ERR_POSTGRES_SERVER_ERROR") return true;
+      if (code === "SQLITE_FULL" || code.startsWith("SQLITE_IOERR") || code.startsWith("SQLITE_BUSY") || code.startsWith("SQLITE_LOCKED")) {
+        return true;
+      }
+      if (TRANSIENT_NET_CODES.has(code)) return true;
+      const lower = message.toLowerCase();
+      if (
+        lower.includes("connection closed") ||
+        lower.includes("connection terminated") ||
+        lower.includes("connection refused") ||
+        lower.includes("connection reset") ||
+        lower.includes("broken pipe")
+      ) {
+        return true;
+      }
+    }
+    try {
+      cur = (cur as { cause?: unknown }).cause;
+    } catch {
+      break;
+    }
+  }
+  return false;
+}
+
 /** Runs `work`; what it throws leaves with a name. */
 export function named<T>(work: () => T, where?: string): T {
   try {

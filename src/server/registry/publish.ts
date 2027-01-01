@@ -9,6 +9,7 @@ import { ATOM_BODY_LIMIT, bodyOf, changing, mayDo, need } from "../changes";
 import { answer, type Handler, type Params } from "../serve";
 import { typesOnPublish } from "../types/check";
 import { appSaid } from "../apps/said";
+import { syncAtomEdgesOnSave } from "../links/sync";
 import { changedBy, DIGEST, intoOf, namedBy, objectOr, onlyKeys, signedIn, versionBy, type Archives, type Into, type Registry } from "./asked";
 import { hold, sent, type Held } from "./files/waiting";
 import { refuseBuiltinScope } from "./kept";
@@ -106,6 +107,9 @@ async function published(kernel: KernelWriter, archives: Archives, asker: Asker,
   const scope = at.scope ?? (await newScope(kernel, asker, place.registry, said.scope));
   const entry = at.entry ?? (await kernel.create({ parent_id: scope.id, doc: { name: said.name, type: kind } }, askedBy(asker)));
   const made = await kernel.create({ parent_id: entry.id, doc }, askedBy(asker));
+  // Sync the newly published atoms directly so the global sweep cursor stays untouched.
+  if (at.entry === null) await syncAtomEdgesOnSave(kernel, asker, entry, { prevDoc: null, prevType: null });
+  await syncAtomEdgesOnSave(kernel, asker, made, { prevDoc: null, prevType: null });
   // G21: the version names its archives from now on.
   for (const held of Object.values(files)) await hold(kernel, held.digest);
   onCreated?.(entry.id, made.name);

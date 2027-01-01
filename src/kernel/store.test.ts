@@ -380,6 +380,29 @@ describe("kernel: store", () => {
     expect(plan(STATEMENTS.exportLinksBatch)).toContain("USING COVERING INDEX atom_edge_ix_link_one");
     expect(plan(STATEMENTS.exportLinksBatch)).not.toContain("TEMP B-TREE");
     expect(plan(STATEMENTS.exportLinksBatch)).not.toMatch(/^SCAN/m);
+    // GR2 (d3b): link_wake and atom_link_pending queries use indexes with zero full-table SCANs.
+    const pendingSql = `select p.from_id, coalesce(length(cast(a.doc as blob)), 0) as doc_bytes from atom_link_pending p indexed by atom_link_pending_ix_key left join atom a on a.id = p.from_id where p.key = ?1 and p.from_id > ?2 order by p.from_id asc limit ?3`;
+    expect(plan(pendingSql)).toContain("atom_link_pending_ix_key");
+    expect(plan(pendingSql)).toContain("sqlite_autoindex_atom_1");
+    expect(plan(pendingSql)).not.toContain("SCAN");
+    expect(plan(pendingSql)).not.toContain("TEMP B-TREE");
+    expect(plan(`select key, after_from_id from link_wake where atom_id = ?1 and key > ?2 order by key asc limit 1`)).toContain("link_wake_ix_atom");
+    expect(plan(`select key, after_from_id from link_wake where atom_id = ?1 and key > ?2 and key not in (select value from json_each(?3)) order by key asc limit 1`)).toContain("link_wake_ix_atom");
+    expect(plan(`select 1 as one from link_wake where atom_id = ?1 limit 1`)).toContain("link_wake_ix_atom");
+    expect(plan(`select 1 as one from link_wake where atom_id = ?1 and key not in (select value from json_each(?2)) limit 1`)).toContain("link_wake_ix_atom");
+    // GR2–GR3 (d4): sweep, daily round, bin_link partial index, and name_key pre-filter use indexes with zero SCAN/TEMP B-TREE.
+    const sweepSql = `select id, coalesce(length(cast(doc as blob)), 0) as doc_bytes from atom where id > ?1 order by id asc limit ?2`;
+    expect(plan(sweepSql)).not.toContain("SCAN");
+    expect(plan(sweepSql)).not.toContain("TEMP B-TREE");
+    const dailySql = `select p.from_id, p.key, coalesce(length(cast(a.doc as blob)), 0) as doc_bytes from atom_link_pending p left join atom a on a.id = p.from_id where (p.from_id, p.key) > (?1, ?2) and not exists (select 1 from bin_link b where b.from_id = p.from_id and b.key = p.key and b.to_id <> '') order by p.from_id asc, p.key asc limit ?3`;
+    expect(plan(dailySql)).toContain("atom_ix_bin_link_from_key");
+    expect(plan(dailySql)).not.toContain("SCAN");
+    expect(plan(dailySql)).not.toContain("TEMP B-TREE");
+    const existsSql = `select q.value as norm_key from json_each(?1) q where exists (select 1 from name_key nk where nk.word = 0 and nk.key = q.value limit 1)`;
+    expect(plan(existsSql)).toContain("SEARCH nk USING PRIMARY KEY (word=? AND key=?)");
+    expect(plan(existsSql)).not.toContain("SCAN name_key");
+    expect(plan(existsSql)).not.toContain("SCAN nk");
+    expect(plan(existsSql)).not.toContain("TEMP B-TREE");
     db.close(true);
   });
 
@@ -570,6 +593,7 @@ describe("kernel: store", () => {
     expect((await kernel.get(id))?.name).toBe("kept");
     await kernel.close();
     expect(indexesOf(file)).toEqual([
+      "atom_ix_bin_link_from_key",
       "atom_ix_kind",
       "atom_ix_name_row",
       "atom_ix_of_a_newer_atom",
@@ -881,6 +905,7 @@ describe("kernel: store", () => {
     await kernel.close();
     // what format 1 made and this Atom has no use for is gone
     expect(indexesOf(file)).toEqual([
+      "atom_ix_bin_link_from_key",
       "atom_ix_kind",
       "atom_ix_name_row",
       "atom_ix_order",

@@ -11,7 +11,7 @@ import { manifestFor } from "./apps/builtin";
 import type { OpenedTracker } from "./apps/opened";
 import { appCanonicalName } from "./drafts";
 import { askedBy, may, within, writingAs, type Asker } from "./asker";
-import { syncAtomEdgesOnSave } from "./links/sync";
+import { enqueueWakesForAtomNames, syncAtomEdgesOnSave } from "./links/sync";
 import { administratorsGroup, endAllOf, forgetUser, isAdministrator, KEPT_OF_ADMINISTRATORS } from "./store/users";
 import { out, readable, shownTo, type AskerOf } from "./atoms";
 import { checkListedReadableForBin, hasDisallowedBulkType, isEligibleForBinOrCopy, isReservedUrn, tryMoveAtomToBin, type ListedPrecheck } from "./bin";
@@ -402,6 +402,8 @@ export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
   if (made.type === USER && made.parent_id === (await kernel.byUrn("users"))?.id) await welcome(kernel, made, asker);
   // GR1–GR3 (Format 18): extract and store `'link'`, `'ref'`, and `'trigger'` edges in the same write tx.
   await syncAtomEdgesOnSave(kernel, asker, made, { prevDoc: null, prevType: null });
+  // GR2 (d3b): enqueue background wake key for newly created atom (no inline resolution).
+  await enqueueWakesForAtomNames(kernel, made);
   return made;
 }
 
@@ -528,6 +530,10 @@ export async function updateAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
     prevConfig: change.config !== undefined ? wasConfig : undefined,
     forceLinkSync: leftKeptOut,
   });
+  // GR2 (d3b): rename wakes both old and new keys; leaving kept-out wakes the atom's name.
+  if (renamed || leftKeptOut) {
+    await enqueueWakesForAtomNames(kernel, changed, renamed ? { extraNames: [String(wasDoc.name)] } : undefined);
+  }
   await recordAgentWrite(
     kernel,
     asker,
@@ -628,6 +634,10 @@ export async function moveAtom(kernel: KernelWriter, asker: Asker, gateway: Gate
 
   const fromParent = atom.parent_id;
   const moved = await kernel.move(id, parent_id, askedBy(asker));
+  // GR2 (d3b): moving an atom changes local folder resolution for its folded name.
+  if (moved.parent_id !== fromParent) {
+    await enqueueWakesForAtomNames(kernel, moved);
+  }
   await recordAgentWrite(
     kernel,
     asker,

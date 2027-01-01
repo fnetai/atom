@@ -115,6 +115,7 @@ export interface McpOptions {
   kernel: Kernel;
   log: Log;
   searchRate?: SearchRate;
+  linksRate?: SearchRate;
   gateway?: Gateway;
   flows?: Flows;
   runs?: Runs;
@@ -336,11 +337,13 @@ export function openMcp(options: McpOptions): McpHub {
         ? openEphemeralStore(kernel.ephemeral, options.key, now)
         : null;
   const searchRate = options.searchRate ?? new SearchRate(now);
+  const linksRate = options.linksRate ?? new SearchRate(now);
   const listGate = options.listGate ?? new ListingGate();
   const gateway: Gateway = options.gateway ?? { names: { lets: () => false } };
   const toolCtx: McpToolContext = {
     kernel,
     searchRate,
+    linksRate,
     gateway,
     flows: options.flows,
     runs: options.runs,

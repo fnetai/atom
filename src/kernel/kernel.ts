@@ -39,10 +39,17 @@ import {
 import { nameOf, unopened } from "./failures";
 import {
   EDGE_CAP_PER_KIND,
+  decodeDailyCursor,
+  encodeDailyCursor,
+  expandPendingLookupNorms,
   extractLinkKeysFromDocJson,
   isValidImportedLinkRow,
   LINK_EXPORT_BATCH,
   LINK_IMPORT_BATCH,
+  parseLinkDailyAt,
+  WAKE_AGAIN_ID,
+  WAKE_RUNNING_ID,
+  type AtomTextAuthorRow,
   type BinLinkRow,
   type BulkEdgeOps,
   type EdgeDiff,
@@ -52,6 +59,7 @@ import {
   type FolderScanResult,
   type FoldedLookupResult,
   type LinkCandidate,
+  type LinkSweepState,
   type PendingLinkRow,
 } from "./edges";
 export type { ExportLinkRow };
@@ -204,6 +212,11 @@ export interface Place {
   name: string;
   type: string;
   system: number;
+}
+
+/** GR4/GR5 (d5): doc-free atom metadata including `updated_at` for newest-first link ordering. */
+export interface PlaceMeta extends Place {
+  updated_at: string;
 }
 
 type OrderedPlace = Place & { sort_key: string };
@@ -470,6 +483,12 @@ export interface KernelReader {
   binGrantSnapshot(listedAtomIds: readonly Id[]): Promise<BinGrantRow[]>;
   /** GR1–GR3 (Format 18): batch reads `atom_edge` rows whose `from_id` is in `fromIds`. */
   edgesFrom(fromIds: readonly Id[], kind?: EdgeKind): Promise<EdgeRow[]>;
+  /** GR4/GR5 (d5): doc-free batch metadata lookup including `updated_at` (ordered by caller). */
+  atomPlacesMeta(ids: readonly Id[]): Promise<Map<Id, PlaceMeta>>;
+  /** GR4/GR5 (d5): bounded outgoing `atom_edge` scan by PK for one `fromId`. */
+  edgesFromBounded(fromId: Id, limit: number, kinds?: readonly EdgeKind[]): Promise<EdgeRow[]>;
+  /** GR4/GR5 (d5): index-only distinct `from_id` keyset page over `atom_edge_ix_to` for one `(toId, kind)`. */
+  backlinkFromIdsPage(toId: Id, kind: EdgeKind, afterFromId: string, limit: number): Promise<Id[]>;
   /** GR1–GR3 (Format 18): batch reads `atom_link_pending` rows whose `from_id` is in `fromIds`. */
   pendingLinksFrom(fromIds: readonly Id[]): Promise<PendingLinkRow[]>;
   /** GR1–GR2 (Format 18): returns `"from_id\0key"` strings for pairs that currently exist in `atom_link_pending`. */
@@ -488,6 +507,24 @@ export interface KernelReader {
   atomsByFoldedKeys(foldedKeys: readonly string[], perKeyLimit: number, totalLimit: number): Promise<FoldedLookupResult>;
   /** GR2 (Format 18): reads children of `parentIds` through `atom_ix_sibling` (bounded per parent and total) for in-memory folding when a key hits its limit. */
   childrenPlacesBounded(parentIds: readonly (Id | null)[], perParentLimit: number, totalLimit: number): Promise<FolderScanResult>;
+  /** GR1–GR2 (d3b, d4): batch-reads internal `text_by`/`text_via`/`updated_by`/`updated_via` authors for `ids` (one SQL statement). */
+  textAuthorsByIds(ids: readonly Id[]): Promise<Map<Id, AtomTextAuthorRow>>;
+  /** GR2 (d3b): whether `link_wake` holds any active `"/running"` row not in `skipKeys`. */
+  hasLinkWake(skipKeys?: ReadonlySet<string>): Promise<boolean>;
+  /** GR2 (d3b): next `atom_link_pending` source IDs (plus raw `doc` byte length) for `key` strictly after `afterFromId`. */
+  pendingLinksForKey(key: string, afterFromId: string, limit: number): Promise<{ from_id: Id; doc_bytes: number }[]>;
+  /** GR2 (d3b): next `"/running"` wake key strictly after `afterKey` (excluding `skipKeys`), wrapping to the first key. */
+  linkWakeCursor(afterKey: string, skipKeys?: ReadonlySet<string>): Promise<{ key: string; after_from_id: string } | null>;
+  /** GR2–GR3 (d4): reads durable link sweep and daily-round state from `store`. */
+  linkSweepState(): Promise<LinkSweepState>;
+  /** GR3 (d4): next atoms for link sweep strictly after `afterId` with UTF-8 `doc_bytes`. */
+  atomsForLinkSweep(afterId: string, limit: number): Promise<{ id: Id; doc_bytes: number }[]>;
+  /** GR2 (d4): whether `atom_link_pending` holds any waiting row. */
+  hasPendingLinks(): Promise<boolean>;
+  /** GR2 (d4): next `atom_link_pending` rows ordered by `(from_id, key)` skipping `bin_link` rows with `to_id <> ''`. */
+  pendingLinksPage(afterFromId: string, afterKey: string, limit: number): Promise<{ from_id: Id; key: string; doc_bytes: number }[]>;
+  /** GR2 (d4): subset of `foldedKeys` for which `name_key` holds at least one entry (exact or `.md`). */
+  existingFoldedNameKeys(foldedKeys: readonly string[]): Promise<Set<string>>;
   /** #297: whether any atom id stored in `binId` already exists in live `atom`. */
   binIdsTaken(binId: Id): Promise<boolean>;
   /** #297: unexpired Bin usage (entry count and bytes) for an owner (`null` = administrators' bin). */
@@ -542,6 +579,16 @@ export interface KernelWriter extends KernelReader {
   applyEdgeDiff(diff: EdgeDiff): Promise<void>;
   /** GR1–GR2 (Format 18): applies batched bulk edge/pending mutations; executes zero SQL statements when all arrays are empty. */
   applyBulkEdgeOps(ops: BulkEdgeOps): Promise<void>;
+  /** GR2 (d3b): enqueues `"/running"` (or `"/again"`) wake rows for distinct keys that currently wait in `atom_link_pending`. */
+  enqueueLinkWakes(keys: readonly string[]): Promise<number>;
+  /** GR2 (d3b): advances a `"/running"` wake cursor or removes it and promotes `"/again"` when finished. */
+  finishLinkWake(key: string, afterFromId: string, done: boolean): Promise<void>;
+  /** GR2–GR3 (d4): updates provided link sweep / daily-round keys in `store`. */
+  setLinkSweepState(patch: { parser?: string; cursor?: string; dailyAt?: number; dailyCursor?: string }): Promise<void>;
+  /** GR1/GR3 (d4): one-time author backfill strictly where `text_by IS NULL` (no revision, change, or `updated_at` change). */
+  backfillTextAuthors(rows: readonly { id: Id; text_by: string; text_via: string | null }[]): Promise<void>;
+  /** GR3 (d4): marks the link sweep to run again (`store['link_parser'] = ''`, `store['link_sweep_cursor'] = ''`) and notifies `onLinkSweepNeeded` after commit. */
+  markLinkSweepNeeded(): Promise<void>;
   transaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T>;
   tryTransaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T>;
 }
@@ -606,6 +653,9 @@ export interface Kernel extends ReadTx, WriteTx {
   vecAdvanceBackfill(limit?: number): Promise<VecBackfillResult>;
   onCommit(listener: (paths: readonly string[]) => void): () => void;
   onTypeChange(listener: () => void): () => void;
+  onLinkWake(listener: (keys: readonly string[]) => void): () => void;
+  onLinkPending(listener: () => void): () => void;
+  onLinkSweepNeeded(listener: () => void): () => void;
   sweepPending(): Promise<string[]>;
   sweepBatch(options?: { beforeWrite?: () => void | Promise<void> }): Promise<{ type: string | null; swept: number; more: boolean }>;
   sweep(): Promise<number>;
@@ -640,6 +690,9 @@ interface WriteState {
   by: Maker | null;
   committedPaths: string[];
   typesTouched: boolean;
+  linkWakeKeys: string[];
+  linkPendingAdded: boolean;
+  linkSweepNeeded: boolean;
   /** SC12: append-only log of atom ids whose `name_text` row needs syncing at commit (O(1) savepoint rollback). */
   textOps: Id[];
   /** SR5, SR7: append-only log of atom ids whose `atom_text` row needs syncing in last-written order (O(1) savepoint rollback). */
@@ -944,6 +997,12 @@ export class SqliteKernel implements Kernel {
   readonly #onCommit = new Set<(paths: readonly string[]) => void>();
   /** SR5: listeners notified after an outermost write transaction that touched a type commits. */
   readonly #onTypeChange = new Set<() => void>();
+  /** GR2 (d3b): listeners notified after an outermost write transaction enqueues `link_wake` rows. */
+  readonly #onLinkWake = new Set<(keys: readonly string[]) => void>();
+  /** GR2 (d4): listeners notified after an outermost write transaction adds `atom_link_pending` rows. */
+  readonly #onLinkPending = new Set<() => void>();
+  /** GR3 (d4): listeners notified after an outermost write transaction marks the link sweep needed. */
+  readonly #onLinkSweepNeeded = new Set<() => void>();
   /** SR5: in-memory cursor for chunked sweeping of a type whose search paths changed. */
   #sweepCursor: SqliteSweepCursor | null = null;
 
@@ -1464,6 +1523,18 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => this.#edgesFromSync(fromIds, kind));
   }
 
+  atomPlacesMeta(ids: readonly Id[]): Promise<Map<Id, PlaceMeta>> {
+    return this.#readOp(undefined, () => this.#atomPlacesMetaSync(ids));
+  }
+
+  edgesFromBounded(fromId: Id, limit: number, kinds?: readonly EdgeKind[]): Promise<EdgeRow[]> {
+    return this.#readOp(undefined, () => this.#edgesFromBoundedSync(fromId, limit, kinds));
+  }
+
+  backlinkFromIdsPage(toId: Id, kind: EdgeKind, afterFromId: string, limit: number): Promise<Id[]> {
+    return this.#readOp(undefined, () => this.#backlinkFromIdsPageSync(toId, kind, afterFromId, limit));
+  }
+
   pendingLinksFrom(fromIds: readonly Id[]): Promise<PendingLinkRow[]> {
     return this.#readOp(undefined, () => this.#pendingLinksFromSync(fromIds));
   }
@@ -1500,12 +1571,68 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => this.#childrenPlacesBoundedSync(parentIds, perParentLimit, totalLimit));
   }
 
+  textAuthorsByIds(ids: readonly Id[]): Promise<Map<Id, AtomTextAuthorRow>> {
+    return this.#readOp(undefined, () => this.#textAuthorsByIdsSync(ids));
+  }
+
+  hasLinkWake(skipKeys?: ReadonlySet<string>): Promise<boolean> {
+    return this.#readOp(undefined, () => this.#hasLinkWakeSync(skipKeys));
+  }
+
+  pendingLinksForKey(key: string, afterFromId: string, limit: number): Promise<{ from_id: Id; doc_bytes: number }[]> {
+    return this.#readOp(undefined, () => this.#pendingLinksForKeySync(key, afterFromId, limit));
+  }
+
+  linkWakeCursor(afterKey: string, skipKeys?: ReadonlySet<string>): Promise<{ key: string; after_from_id: string } | null> {
+    return this.#readOp(undefined, () => this.#linkWakeCursorSync(afterKey, skipKeys));
+  }
+
+  linkSweepState(): Promise<LinkSweepState> {
+    return this.#readOp(undefined, () => this.#linkSweepStateSync());
+  }
+
+  atomsForLinkSweep(afterId: string, limit: number): Promise<{ id: Id; doc_bytes: number }[]> {
+    return this.#readOp(undefined, () => this.#atomsForLinkSweepSync(afterId, limit));
+  }
+
+  hasPendingLinks(): Promise<boolean> {
+    return this.#readOp(undefined, () => this.#hasPendingLinksSync());
+  }
+
+  pendingLinksPage(afterFromId: string, afterKey: string, limit: number): Promise<{ from_id: Id; key: string; doc_bytes: number }[]> {
+    return this.#readOp(undefined, () => this.#pendingLinksPageSync(afterFromId, afterKey, limit));
+  }
+
+  existingFoldedNameKeys(foldedKeys: readonly string[]): Promise<Set<string>> {
+    return this.#readOp(undefined, () => this.#existingFoldedNameKeysSync(foldedKeys));
+  }
+
   applyEdgeDiff(diff: EdgeDiff): Promise<void> {
-    return this.#writeOp(undefined, () => this.#applyEdgeDiffSync(diff));
+    return this.#writeOp(undefined, ws => this.#applyEdgeDiffSync(ws, diff));
   }
 
   applyBulkEdgeOps(ops: BulkEdgeOps): Promise<void> {
-    return this.#writeOp(undefined, () => this.#applyBulkEdgeOpsSync(ops));
+    return this.#writeOp(undefined, ws => this.#applyBulkEdgeOpsSync(ws, ops));
+  }
+
+  enqueueLinkWakes(keys: readonly string[]): Promise<number> {
+    return this.#writeOp(undefined, ws => this.#enqueueLinkWakesSync(ws, keys));
+  }
+
+  finishLinkWake(key: string, afterFromId: string, done: boolean): Promise<void> {
+    return this.#writeOp(undefined, () => this.#finishLinkWakeSync(key, afterFromId, done));
+  }
+
+  setLinkSweepState(patch: { parser?: string; cursor?: string; dailyAt?: number; dailyCursor?: string }): Promise<void> {
+    return this.#writeOp(undefined, () => this.#setLinkSweepStateSync(patch));
+  }
+
+  backfillTextAuthors(rows: readonly { id: Id; text_by: string; text_via: string | null }[]): Promise<void> {
+    return this.#writeOp(undefined, () => this.#backfillTextAuthorsSync(rows));
+  }
+
+  markLinkSweepNeeded(): Promise<void> {
+    return this.#writeOp(undefined, ws => this.#markLinkSweepNeededSync(ws));
   }
 
   binIdsTaken(binId: Id): Promise<boolean> {
@@ -1708,6 +1835,27 @@ export class SqliteKernel implements Kernel {
     this.#onTypeChange.add(listener);
     return () => {
       this.#onTypeChange.delete(listener);
+    };
+  }
+
+  onLinkWake(listener: (keys: readonly string[]) => void): () => void {
+    this.#onLinkWake.add(listener);
+    return () => {
+      this.#onLinkWake.delete(listener);
+    };
+  }
+
+  onLinkPending(listener: () => void): () => void {
+    this.#onLinkPending.add(listener);
+    return () => {
+      this.#onLinkPending.delete(listener);
+    };
+  }
+
+  onLinkSweepNeeded(listener: () => void): () => void {
+    this.#onLinkSweepNeeded.add(listener);
+    return () => {
+      this.#onLinkSweepNeeded.delete(listener);
     };
   }
 
@@ -2154,7 +2302,7 @@ export class SqliteKernel implements Kernel {
           .query<{ id: string }, [string, string, string]>(`select id from atom where path = ?1 or (path >= ?2 and path < ?3)`)
           .all(row.path, under, over)
           .map(r => r.id);
-        this.#cleanGoingLinksSync(goneIds);
+        this.#cleanGoingLinksSync(ws, goneIds);
       }
       this.#writeAtomRow(ws, { kind: "update", row: updated });
       for (const atom of this.#subtreeNames.iterate(row.path, under, over)) {
@@ -2288,7 +2436,7 @@ export class SqliteKernel implements Kernel {
       .query<{ id: string }, [string, string, string]>(`select id from atom where path = ?1 or (path >= ?2 and path < ?3)`)
       .all(row.path, lower, upper)
       .map(r => r.id);
-    this.#cleanGoingLinksSync(goneIds);
+    this.#cleanGoingLinksSync(ws, goneIds);
     this.#delete.run(row.path, lower, upper);
     // C2, C4: one change for all that went. Its time is the clock's, and after the atom's last, as any change's is (R10).
     this.#changed(ws, "removed", { ...row, updated_at: later(row.updated_at) }, maker, { atoms: removed });
@@ -3127,7 +3275,7 @@ export class SqliteKernel implements Kernel {
 
   // ---- GR1–GR3 (Format 18): edge, pending, bin_link, and set-based lookup helpers ----
 
-  #cleanGoingLinksSync(goneIds: readonly string[]): void {
+  #cleanGoingLinksSync(ws: WriteState, goneIds: readonly string[]): void {
     if (goneIds.length === 0) return;
     const idsJson = JSON.stringify(goneIds);
     // Exact order (GR2): 1) wake cursors, 2) outgoing edges (all kinds, so internal links are not demoted),
@@ -3135,7 +3283,7 @@ export class SqliteKernel implements Kernel {
     this.#db.query(`delete from link_wake where atom_id in (select value from json_each(?1))`).run(idsJson);
     this.#db.query(`delete from atom_edge where from_id in (select value from json_each(?1))`).run(idsJson);
     this.#db.query(`delete from atom_link_pending where from_id in (select value from json_each(?1))`).run(idsJson);
-    this.#db
+    const demoted = this.#db
       .query(
         `insert into atom_link_pending (from_id, key)
          select from_id, anchor_key from atom_edge
@@ -3143,6 +3291,7 @@ export class SqliteKernel implements Kernel {
          on conflict do nothing`,
       )
       .run(idsJson);
+    if (demoted.changes > 0) ws.linkPendingAdded = true;
     this.#db.query(`delete from atom_edge where to_id in (select value from json_each(?1))`).run(idsJson);
   }
 
@@ -3165,6 +3314,70 @@ export class SqliteKernel implements Kernel {
          order by from_id asc, kind asc, anchor_key asc, to_id asc`,
       )
       .all(idsJson);
+  }
+
+  #atomPlacesMetaSync(ids: readonly Id[]): Map<Id, PlaceMeta> {
+    const out = new Map<Id, PlaceMeta>();
+    if (ids.length === 0) return out;
+    const unique: Id[] = [];
+    const seen = new Set<Id>();
+    for (const rawId of ids) {
+      const id = text(rawId, "id");
+      if (!seen.has(id)) {
+        seen.add(id);
+        unique.push(id);
+      }
+    }
+    const stmt = this.#db.query<PlaceMeta, [string]>(
+      `select id, parent_id, path, name, type, system, updated_at from atom where id in (select value from json_each(?1))`,
+    );
+    const BATCH = 500;
+    for (let i = 0; i < unique.length; i += BATCH) {
+      const chunk = unique.slice(i, i + BATCH);
+      for (const row of stmt.all(JSON.stringify(chunk))) {
+        out.set(row.id, row);
+      }
+    }
+    return out;
+  }
+
+  #edgesFromBoundedSync(fromId: Id, limit: number, kinds?: readonly EdgeKind[]): EdgeRow[] {
+    if (limit <= 0) return [];
+    const safeLimit = Math.floor(limit);
+    if (kinds !== undefined && kinds.length === 0) return [];
+    if (kinds !== undefined) {
+      return this.#db
+        .query<EdgeRow, [string, string, number]>(
+          `select from_id, kind, anchor_key, to_id, weight from atom_edge
+           where from_id = ?1 and kind in (select value from json_each(?2))
+           order by kind asc, anchor_key asc, to_id asc
+           limit ?3`,
+        )
+        .all(text(fromId, "from_id"), JSON.stringify(kinds), safeLimit);
+    }
+    return this.#db
+      .query<EdgeRow, [string, number]>(
+        `select from_id, kind, anchor_key, to_id, weight from atom_edge
+         where from_id = ?1
+         order by kind asc, anchor_key asc, to_id asc
+         limit ?2`,
+      )
+      .all(text(fromId, "from_id"), safeLimit);
+  }
+
+  #backlinkFromIdsPageSync(toId: Id, kind: EdgeKind, afterFromId: string, limit: number): Id[] {
+    if (limit <= 0) return [];
+    const safeLimit = Math.floor(limit);
+    const rows = this.#db
+      .query<{ from_id: Id }, [string, string, string, number]>(
+        `select from_id from atom_edge
+         where to_id = ?1 and kind = ?2 and from_id > ?3
+         group by from_id
+         order by from_id asc
+         limit ?4`,
+      )
+      .all(text(toId, "to_id"), kind, afterFromId, safeLimit);
+    return rows.map(r => r.from_id);
   }
 
   #pendingLinksFromSync(fromIds: readonly Id[]): PendingLinkRow[] {
@@ -3407,7 +3620,7 @@ export class SqliteKernel implements Kernel {
     return { rows: out, overflowedParents, hitTotalLimit };
   }
 
-  #applyEdgeDiffSync(diff: EdgeDiff): void {
+  #applyEdgeDiffSync(ws: WriteState, diff: EdgeDiff): void {
     const delE = diff.deleteEdges;
     const insE = diff.insertEdges;
     const delP = diff.deletePending;
@@ -3440,11 +3653,123 @@ export class SqliteKernel implements Kernel {
     }
     if (insP && insP.length > 0) {
       const put = this.#db.prepare(`insert into atom_link_pending (from_id, key) values (?1, ?2) on conflict do nothing`);
-      for (const k of insP) put.run(diff.fromId, k);
+      for (const k of insP) {
+        const info = put.run(diff.fromId, k);
+        if (info.changes > 0) ws.linkPendingAdded = true;
+      }
     }
   }
 
-  #applyBulkEdgeOpsSync(ops: BulkEdgeOps): void {
+  #textAuthorsByIdsSync(ids: readonly Id[]): Map<Id, AtomTextAuthorRow> {
+    const out = new Map<Id, AtomTextAuthorRow>();
+    if (ids.length === 0) return out;
+    const unique = [...new Set(ids)];
+    const rows = this.#db
+      .query<{ id: string; text_by: string | null; text_via: string | null; updated_by: string | null; updated_via: string | null }, [string]>(
+        `select id, text_by, text_via, updated_by, updated_via from atom where id in (select value from json_each(?1))`,
+      )
+      .all(JSON.stringify(unique));
+    for (const r of rows) {
+      out.set(r.id, {
+        text_by: r.text_by,
+        text_via: r.text_via,
+        updated_by: r.updated_by,
+        updated_via: r.updated_via,
+      });
+    }
+    return out;
+  }
+
+  #hasLinkWakeSync(skipKeys?: ReadonlySet<string>): boolean {
+    if (skipKeys === undefined || skipKeys.size === 0) {
+      const row = this.#db.query<{ one: number }, [string]>(`select 1 as one from link_wake where atom_id = ?1 limit 1`).get(WAKE_RUNNING_ID);
+      return row !== null;
+    }
+    const row = this.#db
+      .query<{ one: number }, [string, string]>(
+        `select 1 as one from link_wake where atom_id = ?1 and key not in (select value from json_each(?2)) limit 1`,
+      )
+      .get(WAKE_RUNNING_ID, JSON.stringify([...skipKeys]));
+    return row !== null;
+  }
+
+  #pendingLinksForKeySync(key: string, afterFromId: string, limit: number): { from_id: Id; doc_bytes: number }[] {
+    if (limit <= 0) return [];
+    return this.#db
+      .query<{ from_id: string; doc_bytes: number }, [string, string, number]>(
+        `select p.from_id, coalesce(length(cast(a.doc as blob)), 0) as doc_bytes
+         from atom_link_pending p indexed by atom_link_pending_ix_key
+         left join atom a on a.id = p.from_id
+         where p.key = ?1 and p.from_id > ?2
+         order by p.from_id asc
+         limit ?3`,
+      )
+      .all(key, afterFromId, limit);
+  }
+
+  #linkWakeCursorSync(afterKey: string, skipKeys?: ReadonlySet<string>): { key: string; after_from_id: string } | null {
+    if (skipKeys === undefined || skipKeys.size === 0) {
+      const next = this.#db
+        .query<{ key: string; after_from_id: string }, [string, string]>(
+          `select key, after_from_id from link_wake where atom_id = ?1 and key > ?2 order by key asc limit 1`,
+        )
+        .get(WAKE_RUNNING_ID, afterKey);
+      if (next !== null) return next;
+      return this.#db
+        .query<{ key: string; after_from_id: string }, [string]>(
+          `select key, after_from_id from link_wake where atom_id = ?1 order by key asc limit 1`,
+        )
+        .get(WAKE_RUNNING_ID);
+    }
+    const skipJson = JSON.stringify([...skipKeys]);
+    const next = this.#db
+      .query<{ key: string; after_from_id: string }, [string, string, string]>(
+        `select key, after_from_id from link_wake where atom_id = ?1 and key > ?2 and key not in (select value from json_each(?3)) order by key asc limit 1`,
+      )
+      .get(WAKE_RUNNING_ID, afterKey, skipJson);
+    if (next !== null) return next;
+    return this.#db
+      .query<{ key: string; after_from_id: string }, [string, string]>(
+        `select key, after_from_id from link_wake where atom_id = ?1 and key not in (select value from json_each(?2)) order by key asc limit 1`,
+      )
+      .get(WAKE_RUNNING_ID, skipJson);
+  }
+
+  #enqueueLinkWakesSync(ws: WriteState, keys: readonly string[]): number {
+    if (keys.length === 0) return 0;
+    const unique = [...new Set(keys)];
+    const rows = this.#db
+      .query<{ key: string }, [string, string, string]>(
+        `insert or ignore into link_wake (key, atom_id, after_from_id)
+         select w.key,
+                case when exists (select 1 from link_wake r where r.key = w.key and r.atom_id = ?2)
+                     then ?3 else ?2 end,
+                ''
+         from (select distinct value as key from json_each(?1)) w
+         where exists (select 1 from atom_link_pending p where p.key = w.key)
+         returning key`,
+      )
+      .all(JSON.stringify(unique), WAKE_RUNNING_ID, WAKE_AGAIN_ID);
+    for (const r of rows) ws.linkWakeKeys.push(r.key);
+    return rows.length;
+  }
+
+  #finishLinkWakeSync(key: string, afterFromId: string, done: boolean): void {
+    if (!done) {
+      this.#db
+        .query<unknown, [string, string, string]>(`update link_wake set after_from_id = ?1 where key = ?2 and atom_id = ?3`)
+        .run(afterFromId, key, WAKE_RUNNING_ID);
+      return;
+    }
+    this.#db.query<unknown, [string, string]>(`delete from link_wake where key = ?1 and atom_id = ?2`).run(key, WAKE_RUNNING_ID);
+    this.#db
+      .query<unknown, [string, string, string]>(
+        `update link_wake set atom_id = ?2, after_from_id = '' where key = ?1 and atom_id = ?3`,
+      )
+      .run(key, WAKE_RUNNING_ID, WAKE_AGAIN_ID);
+  }
+
+  #applyBulkEdgeOpsSync(ws: WriteState, ops: BulkEdgeOps): void {
     const delE = ops.deleteEdges;
     const insE = ops.insertEdges;
     const delP = ops.deletePending;
@@ -3477,8 +3802,111 @@ export class SqliteKernel implements Kernel {
     }
     if (insP && insP.length > 0) {
       const put = this.#db.prepare(`insert into atom_link_pending (from_id, key) values (?1, ?2) on conflict do nothing`);
-      for (const p of insP) put.run(p.from_id, p.key);
+      for (const p of insP) {
+        const info = put.run(p.from_id, p.key);
+        if (info.changes > 0) ws.linkPendingAdded = true;
+      }
     }
+  }
+
+  #linkSweepStateSync(): LinkSweepState {
+    const rows = this.#db
+      .query<{ name: string; value: string }, []>(
+        `select name, value from store where name in ('link_parser', 'link_sweep_cursor', 'link_daily_at', 'link_daily_cursor')`,
+      )
+      .all();
+    const map = new Map<string, string>();
+    for (const r of rows) map.set(r.name, r.value);
+    const cur = decodeDailyCursor(map.get("link_daily_cursor"));
+    return {
+      parser: map.get("link_parser") ?? null,
+      cursor: map.get("link_sweep_cursor") ?? "",
+      dailyAt: parseLinkDailyAt(map.get("link_daily_at")),
+      dailyCursorFrom: cur.from,
+      dailyCursorKey: cur.key,
+    };
+  }
+
+  #setLinkSweepStateSync(patch: { parser?: string; cursor?: string; dailyAt?: number; dailyCursor?: string }): void {
+    const put = this.#db.prepare(
+      `insert into store (name, value) values (?1, ?2) on conflict (name) do update set value = excluded.value`,
+    );
+    if (patch.parser !== undefined) put.run("link_parser", patch.parser);
+    if (patch.cursor !== undefined) put.run("link_sweep_cursor", patch.cursor);
+    if (patch.dailyAt !== undefined) put.run("link_daily_at", String(Math.floor(patch.dailyAt)));
+    if (patch.dailyCursor !== undefined) put.run("link_daily_cursor", patch.dailyCursor);
+  }
+
+  #atomsForLinkSweepSync(afterId: string, limit: number): { id: Id; doc_bytes: number }[] {
+    if (limit <= 0) return [];
+    return this.#db
+      .query<{ id: string; doc_bytes: number }, [string, number]>(
+        `select id, coalesce(length(cast(doc as blob)), 0) as doc_bytes
+         from atom
+         where id > ?1
+         order by id asc
+         limit ?2`,
+      )
+      .all(afterId, limit);
+  }
+
+  #backfillTextAuthorsSync(rows: readonly { id: Id; text_by: string; text_via: string | null }[]): void {
+    if (rows.length === 0) return;
+    // Strict `text_by is null`: never overwrite system `""` or existing writers, and leave revision/updated_at/change untouched.
+    const stmt = this.#db.prepare(`update atom set text_by = ?2, text_via = ?3 where id = ?1 and text_by is null`);
+    for (const r of rows) stmt.run(r.id, r.text_by, r.text_via);
+  }
+
+  #markLinkSweepNeededSync(ws: WriteState): void {
+    this.#setLinkSweepStateSync({ parser: "", cursor: "" });
+    ws.linkSweepNeeded = true;
+  }
+
+  #hasPendingLinksSync(): boolean {
+    return this.#db.query<{ one: number }, []>(`select 1 as one from atom_link_pending limit 1`).get() !== null;
+  }
+
+  #pendingLinksPageSync(afterFromId: string, afterKey: string, limit: number): { from_id: Id; key: string; doc_bytes: number }[] {
+    if (limit <= 0) return [];
+    return this.#db
+      .query<{ from_id: string; key: string; doc_bytes: number }, [string, string, number]>(
+        `select p.from_id, p.key, coalesce(length(cast(a.doc as blob)), 0) as doc_bytes
+         from atom_link_pending p
+         left join atom a on a.id = p.from_id
+         where (p.from_id, p.key) > (?1, ?2)
+           and not exists (
+             select 1 from bin_link b
+             where b.from_id = p.from_id and b.key = p.key and b.to_id <> ''
+           )
+         order by p.from_id asc, p.key asc
+         limit ?3`,
+      )
+      .all(afterFromId, afterKey, limit);
+  }
+
+  #existingFoldedNameKeysSync(foldedKeys: readonly string[]): Set<string> {
+    const out = new Set<string>();
+    if (foldedKeys.length === 0) return out;
+    const { allNorms, originalsByNorm } = expandPendingLookupNorms(foldedKeys);
+    if (allNorms.length === 0) return out;
+    const rows = this.#db
+      .query<{ norm_key: string }, [string]>(
+        `select q.value as norm_key
+         from json_each(?1) q
+         where exists (
+           select 1 from name_key nk
+           where nk.word = 0 and nk.key = q.value
+           limit 1
+         )`,
+      )
+      .all(JSON.stringify(allNorms));
+    for (const r of rows) {
+      const origs = originalsByNorm.get(r.norm_key);
+      if (origs !== undefined) {
+        for (const o of origs) out.add(o);
+      }
+    }
+    return out;
   }
 
   #deleteBinEntrySync(binId: Id, ownerId: Id | null, nowMs: number): boolean {
@@ -4606,6 +5034,9 @@ export class SqliteKernel implements Kernel {
         this.#closing = false;
         this.#onCommit.clear();
         this.#onTypeChange.clear();
+        this.#onLinkWake.clear();
+        this.#onLinkPending.clear();
+        this.#onLinkSweepNeeded.clear();
         releaseFileWriteLockRef(this.#fileKey, this.#fileWriteLock);
         this.#db.close(true);
       } finally {
@@ -4831,6 +5262,9 @@ export class SqliteKernel implements Kernel {
   #writeOpInside<T>(ws: WriteState, fn: (ws: WriteState) => T): T {
     const savedLen = ws.committedPaths.length;
     const savedTypesTouched = ws.typesTouched;
+    const savedLinkWakeLen = ws.linkWakeKeys.length;
+    const savedLinkPendingAdded = ws.linkPendingAdded;
+    const savedLinkSweepNeeded = ws.linkSweepNeeded;
     const savedTextLen = ws.textOps.length;
     const savedBodyLen = ws.bodyOps.length;
     const savedVecLen = ws.vecOps.length;
@@ -4845,6 +5279,9 @@ export class SqliteKernel implements Kernel {
     } catch (error) {
       ws.committedPaths.length = savedLen;
       ws.typesTouched = savedTypesTouched;
+      ws.linkWakeKeys.length = savedLinkWakeLen;
+      ws.linkPendingAdded = savedLinkPendingAdded;
+      ws.linkSweepNeeded = savedLinkSweepNeeded;
       ws.textOps.length = savedTextLen;
       ws.bodyOps.length = savedBodyLen;
       ws.vecOps.length = savedVecLen;
@@ -4865,7 +5302,7 @@ export class SqliteKernel implements Kernel {
     if (this.#fileWriteLock !== null) this.#fileWriteLock.locked = true;
     this.#locked = true;
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, linkWakeKeys: [], linkPendingAdded: false, linkSweepNeeded: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
     let begun = false;
     let committed = false;
     try {
@@ -4906,7 +5343,7 @@ export class SqliteKernel implements Kernel {
       throw error;
     }
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, linkWakeKeys: [], linkPendingAdded: false, linkSweepNeeded: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
     let begun = false;
     let committed = false;
     try {
@@ -5072,6 +5509,9 @@ export class SqliteKernel implements Kernel {
       let savedBy: Maker | null = null;
       let savedLen = 0;
       let savedTypesTouched = false;
+      let savedLinkWakeLen = 0;
+      let savedLinkPendingAdded = false;
+      let savedLinkSweepNeeded = false;
       let savedTextLen = 0;
       let savedBodyLen = 0;
       let savedVecLen = 0;
@@ -5096,6 +5536,9 @@ export class SqliteKernel implements Kernel {
         savedByCaptured = true;
         savedLen = ws.committedPaths.length;
         savedTypesTouched = ws.typesTouched;
+        savedLinkWakeLen = ws.linkWakeKeys.length;
+        savedLinkPendingAdded = ws.linkPendingAdded;
+        savedLinkSweepNeeded = ws.linkSweepNeeded;
         savedTextLen = ws.textOps.length;
         savedBodyLen = ws.bodyOps.length;
         savedVecLen = ws.vecOps.length;
@@ -5124,6 +5567,9 @@ export class SqliteKernel implements Kernel {
         if (savedByCaptured && this.#isCtxActive(outer)) {
           ws.committedPaths.length = savedLen;
           ws.typesTouched = savedTypesTouched;
+          ws.linkWakeKeys.length = savedLinkWakeLen;
+          ws.linkPendingAdded = savedLinkPendingAdded;
+          ws.linkSweepNeeded = savedLinkSweepNeeded;
           ws.textOps.length = savedTextLen;
           ws.bodyOps.length = savedBodyLen;
           ws.vecOps.length = savedVecLen;
@@ -5162,7 +5608,7 @@ export class SqliteKernel implements Kernel {
       throw error;
     }
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, linkWakeKeys: [], linkPendingAdded: false, linkSweepNeeded: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
     const ctx: TxContext = {
       owner: this,
       parent: null,
@@ -5251,6 +5697,34 @@ export class SqliteKernel implements Kernel {
         }
       }
     }
+    if (ws.linkWakeKeys.length > 0 && this.#onLinkWake.size > 0) {
+      const keys = ws.linkWakeKeys;
+      for (const listener of this.#onLinkWake) {
+        try {
+          listener(keys);
+        } catch {
+          // Post-commit listeners must never turn a committed write into a failure.
+        }
+      }
+    }
+    if (ws.linkPendingAdded && this.#onLinkPending.size > 0) {
+      for (const listener of this.#onLinkPending) {
+        try {
+          listener();
+        } catch {
+          // Post-commit listeners must never turn a committed write into a failure.
+        }
+      }
+    }
+    if (ws.linkSweepNeeded && this.#onLinkSweepNeeded.size > 0) {
+      for (const listener of this.#onLinkSweepNeeded) {
+        try {
+          listener();
+        } catch {
+          // Post-commit listeners must never turn a committed write into a failure.
+        }
+      }
+    }
   }
 
   #makeReadTx(ctx: TxContext): ReadTx {
@@ -5303,6 +5777,9 @@ export class SqliteKernel implements Kernel {
       binGrants: binId => this.#readOp(ctx, () => this.#binGrantsSync(binId)),
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, () => this.#binGrantSnapshotSync(listedAtomIds)),
       edgesFrom: (fromIds, kind) => this.#readOp(ctx, () => this.#edgesFromSync(fromIds, kind)),
+      atomPlacesMeta: ids => this.#readOp(ctx, () => this.#atomPlacesMetaSync(ids)),
+      edgesFromBounded: (fromId, limit, kinds) => this.#readOp(ctx, () => this.#edgesFromBoundedSync(fromId, limit, kinds)),
+      backlinkFromIdsPage: (toId, kind, afterFromId, limit) => this.#readOp(ctx, () => this.#backlinkFromIdsPageSync(toId, kind, afterFromId, limit)),
       pendingLinksFrom: fromIds => this.#readOp(ctx, () => this.#pendingLinksFromSync(fromIds)),
       pendingLinksExist: pairs => this.#readOp(ctx, () => this.#pendingLinksExistSync(pairs)),
       binLinks: binId => this.#readOp(ctx, () => this.#binLinksSync(binId)),
@@ -5312,6 +5789,15 @@ export class SqliteKernel implements Kernel {
       childrenByFoldedKeys: (parentIds, foldedKeys, perKeyLimit) => this.#readOp(ctx, () => this.#childrenByFoldedKeysSync(parentIds, foldedKeys, perKeyLimit)),
       atomsByFoldedKeys: (foldedKeys, perKeyLimit, totalLimit) => this.#readOp(ctx, () => this.#atomsByFoldedKeysSync(foldedKeys, perKeyLimit, totalLimit)),
       childrenPlacesBounded: (parentIds, perParentLimit, totalLimit) => this.#readOp(ctx, () => this.#childrenPlacesBoundedSync(parentIds, perParentLimit, totalLimit)),
+      textAuthorsByIds: ids => this.#readOp(ctx, () => this.#textAuthorsByIdsSync(ids)),
+      hasLinkWake: skipKeys => this.#readOp(ctx, () => this.#hasLinkWakeSync(skipKeys)),
+      pendingLinksForKey: (key, afterFromId, limit) => this.#readOp(ctx, () => this.#pendingLinksForKeySync(key, afterFromId, limit)),
+      linkWakeCursor: (afterKey, skipKeys) => this.#readOp(ctx, () => this.#linkWakeCursorSync(afterKey, skipKeys)),
+      linkSweepState: () => this.#readOp(ctx, () => this.#linkSweepStateSync()),
+      atomsForLinkSweep: (afterId, limit) => this.#readOp(ctx, () => this.#atomsForLinkSweepSync(afterId, limit)),
+      hasPendingLinks: () => this.#readOp(ctx, () => this.#hasPendingLinksSync()),
+      pendingLinksPage: (afterFromId, afterKey, limit) => this.#readOp(ctx, () => this.#pendingLinksPageSync(afterFromId, afterKey, limit)),
+      existingFoldedNameKeys: foldedKeys => this.#readOp(ctx, () => this.#existingFoldedNameKeysSync(foldedKeys)),
       binIdsTaken: binId => this.#readOp(ctx, () => this.#binIdsTakenSync(binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, () => this.#binUsageSync(ownerId, nowMs)),
       binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, () => this.#binAtomIdsSync(ownerIds, atomIds, nowMs)),
@@ -5377,6 +5863,9 @@ export class SqliteKernel implements Kernel {
       binGrants: binId => this.#readOp(ctx, () => this.#binGrantsSync(binId)),
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, () => this.#binGrantSnapshotSync(listedAtomIds)),
       edgesFrom: (fromIds, kind) => this.#readOp(ctx, () => this.#edgesFromSync(fromIds, kind)),
+      atomPlacesMeta: ids => this.#readOp(ctx, () => this.#atomPlacesMetaSync(ids)),
+      edgesFromBounded: (fromId, limit, kinds) => this.#readOp(ctx, () => this.#edgesFromBoundedSync(fromId, limit, kinds)),
+      backlinkFromIdsPage: (toId, kind, afterFromId, limit) => this.#readOp(ctx, () => this.#backlinkFromIdsPageSync(toId, kind, afterFromId, limit)),
       pendingLinksFrom: fromIds => this.#readOp(ctx, () => this.#pendingLinksFromSync(fromIds)),
       pendingLinksExist: pairs => this.#readOp(ctx, () => this.#pendingLinksExistSync(pairs)),
       binLinks: binId => this.#readOp(ctx, () => this.#binLinksSync(binId)),
@@ -5386,6 +5875,15 @@ export class SqliteKernel implements Kernel {
       childrenByFoldedKeys: (parentIds, foldedKeys, perKeyLimit) => this.#readOp(ctx, () => this.#childrenByFoldedKeysSync(parentIds, foldedKeys, perKeyLimit)),
       atomsByFoldedKeys: (foldedKeys, perKeyLimit, totalLimit) => this.#readOp(ctx, () => this.#atomsByFoldedKeysSync(foldedKeys, perKeyLimit, totalLimit)),
       childrenPlacesBounded: (parentIds, perParentLimit, totalLimit) => this.#readOp(ctx, () => this.#childrenPlacesBoundedSync(parentIds, perParentLimit, totalLimit)),
+      textAuthorsByIds: ids => this.#readOp(ctx, () => this.#textAuthorsByIdsSync(ids)),
+      hasLinkWake: skipKeys => this.#readOp(ctx, () => this.#hasLinkWakeSync(skipKeys)),
+      pendingLinksForKey: (key, afterFromId, limit) => this.#readOp(ctx, () => this.#pendingLinksForKeySync(key, afterFromId, limit)),
+      linkWakeCursor: (afterKey, skipKeys) => this.#readOp(ctx, () => this.#linkWakeCursorSync(afterKey, skipKeys)),
+      linkSweepState: () => this.#readOp(ctx, () => this.#linkSweepStateSync()),
+      atomsForLinkSweep: (afterId, limit) => this.#readOp(ctx, () => this.#atomsForLinkSweepSync(afterId, limit)),
+      hasPendingLinks: () => this.#readOp(ctx, () => this.#hasPendingLinksSync()),
+      pendingLinksPage: (afterFromId, afterKey, limit) => this.#readOp(ctx, () => this.#pendingLinksPageSync(afterFromId, afterKey, limit)),
+      existingFoldedNameKeys: foldedKeys => this.#readOp(ctx, () => this.#existingFoldedNameKeysSync(foldedKeys)),
       binIdsTaken: binId => this.#readOp(ctx, () => this.#binIdsTakenSync(binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, () => this.#binUsageSync(ownerId, nowMs)),
       binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, () => this.#binAtomIdsSync(ownerIds, atomIds, nowMs)),
@@ -5412,8 +5910,13 @@ export class SqliteKernel implements Kernel {
       transferBinToAdmin: removedUserId => this.#writeOp(ctx, () => this.#transferBinToAdminSync(removedUserId)),
       clearUserDraftsAndOpened: userId => this.#writeOp(ctx, () => this.#clearUserDraftsAndOpenedSync(userId)),
       insertBulkSubtree: input => this.#writeOp(ctx, ws => this.#insertBulkSubtreeSync(ws, input)),
-      applyEdgeDiff: diff => this.#writeOp(ctx, () => this.#applyEdgeDiffSync(diff)),
-      applyBulkEdgeOps: ops => this.#writeOp(ctx, () => this.#applyBulkEdgeOpsSync(ops)),
+      applyEdgeDiff: diff => this.#writeOp(ctx, ws => this.#applyEdgeDiffSync(ws, diff)),
+      applyBulkEdgeOps: ops => this.#writeOp(ctx, ws => this.#applyBulkEdgeOpsSync(ws, ops)),
+      enqueueLinkWakes: keys => this.#writeOp(ctx, ws => this.#enqueueLinkWakesSync(ws, keys)),
+      finishLinkWake: (key, afterFromId, done) => this.#writeOp(ctx, () => this.#finishLinkWakeSync(key, afterFromId, done)),
+      setLinkSweepState: patch => this.#writeOp(ctx, () => this.#setLinkSweepStateSync(patch)),
+      backfillTextAuthors: rows => this.#writeOp(ctx, () => this.#backfillTextAuthorsSync(rows)),
+      markLinkSweepNeeded: () => this.#writeOp(ctx, ws => this.#markLinkSweepNeededSync(ws)),
       transaction: (work, by) => this.#runTransaction(work, by, false, ctx),
       tryTransaction: (work, by) => this.#runTransaction(work, by, true, ctx),
     };

@@ -29,10 +29,17 @@ import {
 import { nameOf } from "./failures";
 import {
   EDGE_CAP_PER_KIND,
+  decodeDailyCursor,
+  encodeDailyCursor,
+  expandPendingLookupNorms,
   extractLinkKeysFromDocJson,
   isValidImportedLinkRow,
   LINK_EXPORT_BATCH,
   LINK_IMPORT_BATCH,
+  parseLinkDailyAt,
+  WAKE_AGAIN_ID,
+  WAKE_RUNNING_ID,
+  type AtomTextAuthorRow,
   type BinLinkRow,
   type BulkEdgeOps,
   type EdgeDiff,
@@ -42,6 +49,7 @@ import {
   type FolderScanResult,
   type FoldedLookupResult,
   type LinkCandidate,
+  type LinkSweepState,
   type PendingLinkRow,
 } from "./edges";
 import {
@@ -70,6 +78,7 @@ import type {
   ImportOptions,
   Kernel,
   Place,
+  PlaceMeta,
   ReadTx,
   ScanPlacesOptions,
   ScanPlacesResult,
@@ -702,6 +711,8 @@ const PG_INDEX_DDL: readonly string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS atom_vec_ix_input ON atom_vec (atom_id COLLATE "C", kind COLLATE "C", input_hash)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS vec_state_ix_seq ON vec_state (seq)`,
   `CREATE INDEX IF NOT EXISTS vec_queue_ix_order ON vec_queue (updated_at DESC, atom_id COLLATE "C")`,
+  // GR2 (d4), ST3: partial index for daily round skipping Bin-reclaimable incoming anchors (`to_id <> ''`).
+  `CREATE INDEX IF NOT EXISTS atom_ix_bin_link_from_key ON bin_link (from_id COLLATE "C", key COLLATE "C") WHERE to_id <> ''`,
 ];
 
 interface Row {
@@ -739,6 +750,9 @@ interface PgWriteState {
   by: Maker | null;
   committedPaths: string[];
   typesTouched: boolean;
+  linkWakeKeys: string[];
+  linkPendingAdded: boolean;
+  linkSweepNeeded: boolean;
   textOps: Id[];
   bodyOps: Id[];
   /** SM8b (Format 19): atom ids to enqueue into `vec_queue` at commit (only populated when `vecModelActive` is true). */
@@ -981,6 +995,9 @@ export class PostgresKernel implements Kernel {
   readonly #als = new AsyncLocalStorage<PgTxContext>();
   readonly #onCommit = new Set<(paths: readonly string[]) => void>();
   readonly #onTypeChange = new Set<() => void>();
+  readonly #onLinkWake = new Set<(keys: readonly string[]) => void>();
+  readonly #onLinkPending = new Set<() => void>();
+  readonly #onLinkSweepNeeded = new Set<() => void>();
 
   #closed = false;
   #closing = false;
@@ -1340,6 +1357,27 @@ export class PostgresKernel implements Kernel {
     };
   }
 
+  onLinkWake(listener: (keys: readonly string[]) => void): () => void {
+    this.#onLinkWake.add(listener);
+    return () => {
+      this.#onLinkWake.delete(listener);
+    };
+  }
+
+  onLinkPending(listener: () => void): () => void {
+    this.#onLinkPending.add(listener);
+    return () => {
+      this.#onLinkPending.delete(listener);
+    };
+  }
+
+  onLinkSweepNeeded(listener: () => void): () => void {
+    this.#onLinkSweepNeeded.add(listener);
+    return () => {
+      this.#onLinkSweepNeeded.delete(listener);
+    };
+  }
+
   transaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T> {
     return this.#runTransaction(work, by, false, undefined);
   }
@@ -1552,6 +1590,18 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => this.#edgesFromPg(pg, fromIds, kind));
   }
 
+  atomPlacesMeta(ids: readonly Id[]): Promise<Map<Id, PlaceMeta>> {
+    return this.#readOp(undefined, pg => this.#atomPlacesMetaPg(pg, ids));
+  }
+
+  edgesFromBounded(fromId: Id, limit: number, kinds?: readonly EdgeKind[]): Promise<EdgeRow[]> {
+    return this.#readOp(undefined, pg => this.#edgesFromBoundedPg(pg, fromId, limit, kinds));
+  }
+
+  backlinkFromIdsPage(toId: Id, kind: EdgeKind, afterFromId: string, limit: number): Promise<Id[]> {
+    return this.#readOp(undefined, pg => this.#backlinkFromIdsPagePg(pg, toId, kind, afterFromId, limit));
+  }
+
   pendingLinksFrom(fromIds: readonly Id[]): Promise<PendingLinkRow[]> {
     return this.#readOp(undefined, pg => this.#pendingLinksFromPg(pg, fromIds));
   }
@@ -1588,12 +1638,68 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => this.#childrenPlacesBoundedPg(pg, parentIds, perParentLimit, totalLimit));
   }
 
+  textAuthorsByIds(ids: readonly Id[]): Promise<Map<Id, AtomTextAuthorRow>> {
+    return this.#readOp(undefined, pg => this.#textAuthorsByIdsPg(pg, ids));
+  }
+
+  hasLinkWake(skipKeys?: ReadonlySet<string>): Promise<boolean> {
+    return this.#readOp(undefined, pg => this.#hasLinkWakePg(pg, skipKeys));
+  }
+
+  pendingLinksForKey(key: string, afterFromId: string, limit: number): Promise<{ from_id: Id; doc_bytes: number }[]> {
+    return this.#readOp(undefined, pg => this.#pendingLinksForKeyPg(pg, key, afterFromId, limit));
+  }
+
+  linkWakeCursor(afterKey: string, skipKeys?: ReadonlySet<string>): Promise<{ key: string; after_from_id: string } | null> {
+    return this.#readOp(undefined, pg => this.#linkWakeCursorPg(pg, afterKey, skipKeys));
+  }
+
+  linkSweepState(): Promise<LinkSweepState> {
+    return this.#readOp(undefined, pg => this.#linkSweepStatePg(pg));
+  }
+
+  atomsForLinkSweep(afterId: string, limit: number): Promise<{ id: Id; doc_bytes: number }[]> {
+    return this.#readOp(undefined, pg => this.#atomsForLinkSweepPg(pg, afterId, limit));
+  }
+
+  hasPendingLinks(): Promise<boolean> {
+    return this.#readOp(undefined, pg => this.#hasPendingLinksPg(pg));
+  }
+
+  pendingLinksPage(afterFromId: string, afterKey: string, limit: number): Promise<{ from_id: Id; key: string; doc_bytes: number }[]> {
+    return this.#readOp(undefined, pg => this.#pendingLinksPagePg(pg, afterFromId, afterKey, limit));
+  }
+
+  existingFoldedNameKeys(foldedKeys: readonly string[]): Promise<Set<string>> {
+    return this.#readOp(undefined, pg => this.#existingFoldedNameKeysPg(pg, foldedKeys));
+  }
+
   applyEdgeDiff(diff: EdgeDiff): Promise<void> {
-    return this.#writeOp(undefined, pg => this.#applyEdgeDiffPg(pg, diff));
+    return this.#writeOp(undefined, (pg, ws) => this.#applyEdgeDiffPg(pg, ws, diff));
   }
 
   applyBulkEdgeOps(ops: BulkEdgeOps): Promise<void> {
-    return this.#writeOp(undefined, pg => this.#applyBulkEdgeOpsPg(pg, ops));
+    return this.#writeOp(undefined, (pg, ws) => this.#applyBulkEdgeOpsPg(pg, ws, ops));
+  }
+
+  enqueueLinkWakes(keys: readonly string[]): Promise<number> {
+    return this.#writeOp(undefined, (pg, ws) => this.#enqueueLinkWakesPg(pg, ws, keys));
+  }
+
+  finishLinkWake(key: string, afterFromId: string, done: boolean): Promise<void> {
+    return this.#writeOp(undefined, pg => this.#finishLinkWakePg(pg, key, afterFromId, done));
+  }
+
+  setLinkSweepState(patch: { parser?: string; cursor?: string; dailyAt?: number; dailyCursor?: string }): Promise<void> {
+    return this.#writeOp(undefined, pg => this.#setLinkSweepStatePg(pg, patch));
+  }
+
+  backfillTextAuthors(rows: readonly { id: Id; text_by: string; text_via: string | null }[]): Promise<void> {
+    return this.#writeOp(undefined, pg => this.#backfillTextAuthorsPg(pg, rows));
+  }
+
+  markLinkSweepNeeded(): Promise<void> {
+    return this.#writeOp(undefined, (pg, ws) => this.#markLinkSweepNeededPg(pg, ws));
   }
 
   binIdsTaken(binId: Id): Promise<boolean> {
@@ -2219,6 +2325,9 @@ export class PostgresKernel implements Kernel {
         this.#closing = false;
         this.#onCommit.clear();
         this.#onTypeChange.clear();
+        this.#onLinkWake.clear();
+        this.#onLinkPending.clear();
+        this.#onLinkSweepNeeded.clear();
         await this.#sql.close();
       } catch (error) {
         throw nameOf(error);
@@ -2327,6 +2436,9 @@ export class PostgresKernel implements Kernel {
   async #writeOpInside<T>(pg: TransactionSQL, ws: PgWriteState, fn: (pg: TransactionSQL, ws: PgWriteState) => Promise<T>): Promise<T> {
     const savedLen = ws.committedPaths.length;
     const savedTypesTouched = ws.typesTouched;
+    const savedLinkWakeLen = ws.linkWakeKeys.length;
+    const savedLinkPendingAdded = ws.linkPendingAdded;
+    const savedLinkSweepNeeded = ws.linkSweepNeeded;
     const savedTextLen = ws.textOps.length;
     const savedBodyLen = ws.bodyOps.length;
     const savedVecLen = ws.vecOps.length;
@@ -2350,6 +2462,9 @@ export class PostgresKernel implements Kernel {
     } catch (error) {
       ws.committedPaths.length = savedLen;
       ws.typesTouched = savedTypesTouched;
+      ws.linkWakeKeys.length = savedLinkWakeLen;
+      ws.linkPendingAdded = savedLinkPendingAdded;
+      ws.linkSweepNeeded = savedLinkSweepNeeded;
       ws.textOps.length = savedTextLen;
       ws.bodyOps.length = savedBodyLen;
       ws.vecOps.length = savedVecLen;
@@ -2492,6 +2607,9 @@ export class PostgresKernel implements Kernel {
       let savedBy: Maker | null = null;
       let savedLen = 0;
       let savedTypesTouched = false;
+      let savedLinkWakeLen = 0;
+      let savedLinkPendingAdded = false;
+      let savedLinkSweepNeeded = false;
       let savedTextLen = 0;
       let savedBodyLen = 0;
       let savedVecLen = 0;
@@ -2510,6 +2628,9 @@ export class PostgresKernel implements Kernel {
         savedBy = ws.by;
         savedLen = ws.committedPaths.length;
         savedTypesTouched = ws.typesTouched;
+        savedLinkWakeLen = ws.linkWakeKeys.length;
+        savedLinkPendingAdded = ws.linkPendingAdded;
+        savedLinkSweepNeeded = ws.linkSweepNeeded;
         savedTextLen = ws.textOps.length;
         savedBodyLen = ws.bodyOps.length;
         savedVecLen = ws.vecOps.length;
@@ -2559,6 +2680,9 @@ export class PostgresKernel implements Kernel {
           if (savedCaptured && this.#isCtxActive(outer)) {
             ws.committedPaths.length = savedLen;
             ws.typesTouched = savedTypesTouched;
+            ws.linkWakeKeys.length = savedLinkWakeLen;
+            ws.linkPendingAdded = savedLinkPendingAdded;
+            ws.linkSweepNeeded = savedLinkSweepNeeded;
             ws.textOps.length = savedTextLen;
             ws.bodyOps.length = savedBodyLen;
             ws.vecOps.length = savedVecLen;
@@ -2588,6 +2712,9 @@ export class PostgresKernel implements Kernel {
       by: saidBy,
       committedPaths: [],
       typesTouched: false,
+      linkWakeKeys: [],
+      linkPendingAdded: false,
+      linkSweepNeeded: false,
       textOps: [],
       bodyOps: [],
       vecOps: [],
@@ -2760,6 +2887,34 @@ export class PostgresKernel implements Kernel {
         }
       }
     }
+    if (ws.linkWakeKeys.length > 0 && this.#onLinkWake.size > 0) {
+      const keys = ws.linkWakeKeys;
+      for (const listener of this.#onLinkWake) {
+        try {
+          listener(keys);
+        } catch {
+          // Post-commit listeners must never turn a committed write into a failure.
+        }
+      }
+    }
+    if (ws.linkPendingAdded && this.#onLinkPending.size > 0) {
+      for (const listener of this.#onLinkPending) {
+        try {
+          listener();
+        } catch {
+          // Post-commit listeners must never turn a committed write into a failure.
+        }
+      }
+    }
+    if (ws.linkSweepNeeded && this.#onLinkSweepNeeded.size > 0) {
+      for (const listener of this.#onLinkSweepNeeded) {
+        try {
+          listener();
+        } catch {
+          // Post-commit listeners must never turn a committed write into a failure.
+        }
+      }
+    }
   }
 
   #makeReadTx(ctx: PgTxContext): ReadTx {
@@ -2812,6 +2967,9 @@ export class PostgresKernel implements Kernel {
       binGrants: binId => this.#readOp(ctx, pg => this.#binGrantsPg(pg, binId)),
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, pg => this.#binGrantSnapshotPg(pg, listedAtomIds)),
       edgesFrom: (fromIds, kind) => this.#readOp(ctx, pg => this.#edgesFromPg(pg, fromIds, kind)),
+      atomPlacesMeta: ids => this.#readOp(ctx, pg => this.#atomPlacesMetaPg(pg, ids)),
+      edgesFromBounded: (fromId, limit, kinds) => this.#readOp(ctx, pg => this.#edgesFromBoundedPg(pg, fromId, limit, kinds)),
+      backlinkFromIdsPage: (toId, kind, afterFromId, limit) => this.#readOp(ctx, pg => this.#backlinkFromIdsPagePg(pg, toId, kind, afterFromId, limit)),
       pendingLinksFrom: fromIds => this.#readOp(ctx, pg => this.#pendingLinksFromPg(pg, fromIds)),
       pendingLinksExist: pairs => this.#readOp(ctx, pg => this.#pendingLinksExistPg(pg, pairs)),
       binLinks: binId => this.#readOp(ctx, pg => this.#binLinksPg(pg, binId)),
@@ -2821,6 +2979,15 @@ export class PostgresKernel implements Kernel {
       childrenByFoldedKeys: (parentIds, foldedKeys, perKeyLimit) => this.#readOp(ctx, pg => this.#childrenByFoldedKeysPg(pg, parentIds, foldedKeys, perKeyLimit)),
       atomsByFoldedKeys: (foldedKeys, perKeyLimit, totalLimit) => this.#readOp(ctx, pg => this.#atomsByFoldedKeysPg(pg, foldedKeys, perKeyLimit, totalLimit)),
       childrenPlacesBounded: (parentIds, perParentLimit, totalLimit) => this.#readOp(ctx, pg => this.#childrenPlacesBoundedPg(pg, parentIds, perParentLimit, totalLimit)),
+      textAuthorsByIds: ids => this.#readOp(ctx, pg => this.#textAuthorsByIdsPg(pg, ids)),
+      hasLinkWake: skipKeys => this.#readOp(ctx, pg => this.#hasLinkWakePg(pg, skipKeys)),
+      pendingLinksForKey: (key, afterFromId, limit) => this.#readOp(ctx, pg => this.#pendingLinksForKeyPg(pg, key, afterFromId, limit)),
+      linkWakeCursor: (afterKey, skipKeys) => this.#readOp(ctx, pg => this.#linkWakeCursorPg(pg, afterKey, skipKeys)),
+      linkSweepState: () => this.#readOp(ctx, pg => this.#linkSweepStatePg(pg)),
+      atomsForLinkSweep: (afterId, limit) => this.#readOp(ctx, pg => this.#atomsForLinkSweepPg(pg, afterId, limit)),
+      hasPendingLinks: () => this.#readOp(ctx, pg => this.#hasPendingLinksPg(pg)),
+      pendingLinksPage: (afterFromId, afterKey, limit) => this.#readOp(ctx, pg => this.#pendingLinksPagePg(pg, afterFromId, afterKey, limit)),
+      existingFoldedNameKeys: foldedKeys => this.#readOp(ctx, pg => this.#existingFoldedNameKeysPg(pg, foldedKeys)),
       binIdsTaken: binId => this.#readOp(ctx, pg => this.#binIdsTakenPg(pg, binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, pg => this.#binUsagePg(pg, ownerId, nowMs)),
       binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, pg => this.#binAtomIdsPg(pg, ownerIds, atomIds, nowMs)),
@@ -2886,6 +3053,9 @@ export class PostgresKernel implements Kernel {
       binGrants: binId => this.#readOp(ctx, pg => this.#binGrantsPg(pg, binId)),
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, pg => this.#binGrantSnapshotPg(pg, listedAtomIds)),
       edgesFrom: (fromIds, kind) => this.#readOp(ctx, pg => this.#edgesFromPg(pg, fromIds, kind)),
+      atomPlacesMeta: ids => this.#readOp(ctx, pg => this.#atomPlacesMetaPg(pg, ids)),
+      edgesFromBounded: (fromId, limit, kinds) => this.#readOp(ctx, pg => this.#edgesFromBoundedPg(pg, fromId, limit, kinds)),
+      backlinkFromIdsPage: (toId, kind, afterFromId, limit) => this.#readOp(ctx, pg => this.#backlinkFromIdsPagePg(pg, toId, kind, afterFromId, limit)),
       pendingLinksFrom: fromIds => this.#readOp(ctx, pg => this.#pendingLinksFromPg(pg, fromIds)),
       pendingLinksExist: pairs => this.#readOp(ctx, pg => this.#pendingLinksExistPg(pg, pairs)),
       binLinks: binId => this.#readOp(ctx, pg => this.#binLinksPg(pg, binId)),
@@ -2895,6 +3065,15 @@ export class PostgresKernel implements Kernel {
       childrenByFoldedKeys: (parentIds, foldedKeys, perKeyLimit) => this.#readOp(ctx, pg => this.#childrenByFoldedKeysPg(pg, parentIds, foldedKeys, perKeyLimit)),
       atomsByFoldedKeys: (foldedKeys, perKeyLimit, totalLimit) => this.#readOp(ctx, pg => this.#atomsByFoldedKeysPg(pg, foldedKeys, perKeyLimit, totalLimit)),
       childrenPlacesBounded: (parentIds, perParentLimit, totalLimit) => this.#readOp(ctx, pg => this.#childrenPlacesBoundedPg(pg, parentIds, perParentLimit, totalLimit)),
+      textAuthorsByIds: ids => this.#readOp(ctx, pg => this.#textAuthorsByIdsPg(pg, ids)),
+      hasLinkWake: skipKeys => this.#readOp(ctx, pg => this.#hasLinkWakePg(pg, skipKeys)),
+      pendingLinksForKey: (key, afterFromId, limit) => this.#readOp(ctx, pg => this.#pendingLinksForKeyPg(pg, key, afterFromId, limit)),
+      linkWakeCursor: (afterKey, skipKeys) => this.#readOp(ctx, pg => this.#linkWakeCursorPg(pg, afterKey, skipKeys)),
+      linkSweepState: () => this.#readOp(ctx, pg => this.#linkSweepStatePg(pg)),
+      atomsForLinkSweep: (afterId, limit) => this.#readOp(ctx, pg => this.#atomsForLinkSweepPg(pg, afterId, limit)),
+      hasPendingLinks: () => this.#readOp(ctx, pg => this.#hasPendingLinksPg(pg)),
+      pendingLinksPage: (afterFromId, afterKey, limit) => this.#readOp(ctx, pg => this.#pendingLinksPagePg(pg, afterFromId, afterKey, limit)),
+      existingFoldedNameKeys: foldedKeys => this.#readOp(ctx, pg => this.#existingFoldedNameKeysPg(pg, foldedKeys)),
       binIdsTaken: binId => this.#readOp(ctx, pg => this.#binIdsTakenPg(pg, binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, pg => this.#binUsagePg(pg, ownerId, nowMs)),
       binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, pg => this.#binAtomIdsPg(pg, ownerIds, atomIds, nowMs)),
@@ -2921,8 +3100,13 @@ export class PostgresKernel implements Kernel {
       transferBinToAdmin: removedUserId => this.#writeOp(ctx, pg => this.#transferBinToAdminPg(pg, removedUserId)),
       clearUserDraftsAndOpened: userId => this.#writeOp(ctx, pg => this.#clearUserDraftsAndOpenedPg(pg, userId)),
       insertBulkSubtree: input => this.#writeOp(ctx, (pg, ws) => this.#insertBulkSubtreePg(pg, ws, input)),
-      applyEdgeDiff: diff => this.#writeOp(ctx, pg => this.#applyEdgeDiffPg(pg, diff)),
-      applyBulkEdgeOps: ops => this.#writeOp(ctx, pg => this.#applyBulkEdgeOpsPg(pg, ops)),
+      applyEdgeDiff: diff => this.#writeOp(ctx, (pg, ws) => this.#applyEdgeDiffPg(pg, ws, diff)),
+      applyBulkEdgeOps: ops => this.#writeOp(ctx, (pg, ws) => this.#applyBulkEdgeOpsPg(pg, ws, ops)),
+      enqueueLinkWakes: keys => this.#writeOp(ctx, (pg, ws) => this.#enqueueLinkWakesPg(pg, ws, keys)),
+      finishLinkWake: (key, afterFromId, done) => this.#writeOp(ctx, pg => this.#finishLinkWakePg(pg, key, afterFromId, done)),
+      setLinkSweepState: patch => this.#writeOp(ctx, pg => this.#setLinkSweepStatePg(pg, patch)),
+      backfillTextAuthors: rows => this.#writeOp(ctx, pg => this.#backfillTextAuthorsPg(pg, rows)),
+      markLinkSweepNeeded: () => this.#writeOp(ctx, (pg, ws) => this.#markLinkSweepNeededPg(pg, ws)),
       transaction: (work, by) => this.#runTransaction(work, by, false, ctx),
       tryTransaction: (work, by) => this.#runTransaction(work, by, true, ctx),
     };
@@ -3272,7 +3456,7 @@ export class PostgresKernel implements Kernel {
         const goneIds = goneRows.map(r => r.id);
         // SM7 (Format 19): drop queued/stored vectors for the kept-out subtree.
         if (ws.vecGen !== null && goneIds.length > 0) await vecDropSubtreeByIdsPg(pg, goneIds, ws.vecGen);
-        await this.#cleanGoingLinksPg(pg, goneIds);
+        await this.#cleanGoingLinksPg(pg, ws, goneIds);
       }
       await this.#writeAtomPg(pg, ws, { kind: "update", row: updated });
       const subRows = await pg<{ id: string; path: string; name: string; type: string; urn: string | null }[]>`
@@ -3446,7 +3630,7 @@ export class PostgresKernel implements Kernel {
       // SM7 (Format 19): delete `vec_queue` + `atom_vec` and bump `vec_state` (rows = 0) when meaning was enabled.
       if (ws.vecGen !== null) await vecDropSubtreeByIdsPg(pg, removedRows.map(r => r.id), ws.vecGen);
       // GR1–GR2 (Format 18): clean wake cursors, outgoing edges, pending rows, demote incoming `'link'` rows to pending, and remove remaining incoming edges in one tx.
-      await this.#cleanGoingLinksPg(pg, removedRows.map(r => r.id));
+      await this.#cleanGoingLinksPg(pg, ws, removedRows.map(r => r.id));
     }
     if (!keepDraftsAndOpened && removedRows.length > 0) {
       for (let i = 0; i < removedRows.length; i += 1000) {
@@ -4567,7 +4751,7 @@ export class PostgresKernel implements Kernel {
 
   // ---- GR1–GR3 (Format 18): edge, pending, bin_link, and set-based lookup helpers ----
 
-  async #cleanGoingLinksPg(pg: TransactionSQL, goneIds: readonly string[]): Promise<void> {
+  async #cleanGoingLinksPg(pg: TransactionSQL, ws: PgWriteState, goneIds: readonly string[]): Promise<void> {
     if (goneIds.length === 0) return;
     // Pass 1 across all batches: delete wake cursors, ALL outgoing edges (so internal subtree links are not demoted), and outgoing pending rows.
     for (let i = 0; i < goneIds.length; i += 1000) {
@@ -4579,12 +4763,14 @@ export class PostgresKernel implements Kernel {
     // Pass 2 across all batches: demote remaining incoming `'link'` rows to pending, then remove all remaining incoming edges.
     for (let i = 0; i < goneIds.length; i += 1000) {
       const arr = pg.array(goneIds.slice(i, i + 1000), "TEXT");
-      await pg`
+      const demoted = await pg<{ from_id: string }[]>`
         INSERT INTO atom_link_pending (from_id, key)
         SELECT from_id, anchor_key FROM atom_edge
         WHERE to_id = ANY(${arr}) AND kind = 'link'
         ON CONFLICT DO NOTHING
+        RETURNING from_id
       `;
+      if (demoted.length > 0) ws.linkPendingAdded = true;
       await pg`DELETE FROM atom_edge WHERE to_id = ANY(${arr})`;
     }
   }
@@ -4606,6 +4792,71 @@ export class PostgresKernel implements Kernel {
       ORDER BY from_id ASC, kind ASC, anchor_key ASC, to_id ASC
     `;
     return rows.map(r => ({ ...r, weight: Number(r.weight) }));
+  }
+
+  async #atomPlacesMetaPg(pg: TransactionSQL, ids: readonly Id[]): Promise<Map<Id, PlaceMeta>> {
+    const out = new Map<Id, PlaceMeta>();
+    if (ids.length === 0) return out;
+    const unique: Id[] = [];
+    const seen = new Set<Id>();
+    for (const rawId of ids) {
+      const id = text(rawId, "id");
+      if (!seen.has(id)) {
+        seen.add(id);
+        unique.push(id);
+      }
+    }
+    const BATCH = 500;
+    for (let i = 0; i < unique.length; i += BATCH) {
+      const chunk = unique.slice(i, i + BATCH);
+      const rows = await pg<(Place & { updated_at: string | Date })[]>`
+        SELECT id, parent_id, path, name, type, system, updated_at
+        FROM atom
+        WHERE id = ANY(${pg.array(chunk, "TEXT")})
+      `;
+      for (const r of rows) {
+        const p = normalizePlace(r);
+        const updatedAt = typeof r.updated_at === "string" ? r.updated_at : new Date(r.updated_at).toISOString();
+        out.set(p.id, { ...p, updated_at: updatedAt });
+      }
+    }
+    return out;
+  }
+
+  async #edgesFromBoundedPg(pg: TransactionSQL, fromId: Id, limit: number, kinds?: readonly EdgeKind[]): Promise<EdgeRow[]> {
+    if (limit <= 0) return [];
+    const safeLimit = Math.floor(limit);
+    const id = text(fromId, "from_id");
+    if (kinds !== undefined && kinds.length === 0) return [];
+    if (kinds !== undefined) {
+      const rows = await pg<EdgeRow[]>`
+        SELECT from_id, kind, anchor_key, to_id, weight FROM atom_edge
+        WHERE from_id = ${id} AND kind = ANY(${pg.array([...kinds], "TEXT")})
+        ORDER BY kind COLLATE "C" ASC, anchor_key COLLATE "C" ASC, to_id COLLATE "C" ASC
+        LIMIT ${safeLimit}
+      `;
+      return rows.map(r => ({ ...r, weight: Number(r.weight) }));
+    }
+    const rows = await pg<EdgeRow[]>`
+      SELECT from_id, kind, anchor_key, to_id, weight FROM atom_edge
+      WHERE from_id = ${id}
+      ORDER BY kind COLLATE "C" ASC, anchor_key COLLATE "C" ASC, to_id COLLATE "C" ASC
+      LIMIT ${safeLimit}
+    `;
+    return rows.map(r => ({ ...r, weight: Number(r.weight) }));
+  }
+
+  async #backlinkFromIdsPagePg(pg: TransactionSQL, toId: Id, kind: EdgeKind, afterFromId: string, limit: number): Promise<Id[]> {
+    if (limit <= 0) return [];
+    const safeLimit = Math.floor(limit);
+    const rows = await pg<{ from_id: Id }[]>`
+      SELECT from_id FROM atom_edge
+      WHERE to_id = ${text(toId, "to_id")} AND kind = ${kind} AND from_id COLLATE "C" > ${afterFromId}
+      GROUP BY from_id
+      ORDER BY from_id COLLATE "C" ASC
+      LIMIT ${safeLimit}
+    `;
+    return rows.map(r => r.from_id);
   }
 
   async #pendingLinksFromPg(pg: TransactionSQL, fromIds: readonly Id[]): Promise<PendingLinkRow[]> {
@@ -4883,7 +5134,7 @@ export class PostgresKernel implements Kernel {
     return insFrom.length;
   }
 
-  async #applyEdgeDiffPg(pg: TransactionSQL, diff: EdgeDiff): Promise<void> {
+  async #applyEdgeDiffPg(pg: TransactionSQL, ws: PgWriteState, diff: EdgeDiff): Promise<void> {
     const delE = diff.deleteEdges;
     const insE = diff.insertEdges;
     const delP = diff.deletePending;
@@ -4934,15 +5185,162 @@ export class PostgresKernel implements Kernel {
       `;
     }
     if (insP && insP.length > 0) {
-      await pg`
+      const inserted = await pg<{ key: string }[]>`
         INSERT INTO atom_link_pending (from_id, key)
-        SELECT ${diff.fromId}, k FROM UNNEST(${pg.array([...insP], "TEXT")}::text[]) AS t(k)
+        SELECT ${diff.fromId}, k COLLATE "C" FROM UNNEST(${pg.array([...insP], "TEXT")}::text[]) AS t(k)
         ON CONFLICT DO NOTHING
+        RETURNING key
       `;
+      if (inserted.length > 0) ws.linkPendingAdded = true;
     }
   }
 
-  async #applyBulkEdgeOpsPg(pg: TransactionSQL, ops: BulkEdgeOps): Promise<void> {
+  async #textAuthorsByIdsPg(pg: TransactionSQL, ids: readonly Id[]): Promise<Map<Id, AtomTextAuthorRow>> {
+    const out = new Map<Id, AtomTextAuthorRow>();
+    if (ids.length === 0) return out;
+    const unique = [...new Set(ids)];
+    const rows = await pg<{ id: string; text_by: string | null; text_via: string | null; updated_by: string | null; updated_via: string | null }[]>`
+      SELECT id, text_by, text_via, updated_by, updated_via FROM atom WHERE id = ANY(${pg.array(unique, "TEXT")})
+    `;
+    for (const r of rows) {
+      out.set(r.id, {
+        text_by: r.text_by,
+        text_via: r.text_via,
+        updated_by: r.updated_by,
+        updated_via: r.updated_via,
+      });
+    }
+    return out;
+  }
+
+  async #hasLinkWakePg(pg: TransactionSQL, skipKeys?: ReadonlySet<string>): Promise<boolean> {
+    if (skipKeys === undefined || skipKeys.size === 0) {
+      const [row] = await pg<{ one: number }[]>`SELECT 1 AS one FROM link_wake WHERE atom_id = ${WAKE_RUNNING_ID}::text COLLATE "C" LIMIT 1`;
+      return row !== undefined;
+    }
+    const skip = [...skipKeys];
+    const [row] = await pg<{ one: number }[]>`
+      SELECT 1 AS one
+      FROM link_wake
+      WHERE atom_id = ${WAKE_RUNNING_ID}::text COLLATE "C"
+        AND NOT EXISTS (
+          SELECT 1 FROM UNNEST(${pg.array(skip, "TEXT")}::text[]) AS s(key) WHERE s.key COLLATE "C" = link_wake.key
+        )
+      LIMIT 1
+    `;
+    return row !== undefined;
+  }
+
+  async #pendingLinksForKeyPg(
+    pg: TransactionSQL,
+    key: string,
+    afterFromId: string,
+    limit: number,
+  ): Promise<{ from_id: Id; doc_bytes: number }[]> {
+    if (limit <= 0) return [];
+    return await pg<{ from_id: string; doc_bytes: number }[]>`
+      SELECT p.from_id, COALESCE(octet_length(a.doc), 0)::int AS doc_bytes
+      FROM atom_link_pending p
+      LEFT JOIN atom a ON a.id = p.from_id
+      WHERE p.key = ${key}::text COLLATE "C"
+        AND p.from_id > ${afterFromId}::text COLLATE "C"
+      ORDER BY p.from_id ASC
+      LIMIT ${limit}
+    `;
+  }
+
+  async #linkWakeCursorPg(
+    pg: TransactionSQL,
+    afterKey: string,
+    skipKeys?: ReadonlySet<string>,
+  ): Promise<{ key: string; after_from_id: string } | null> {
+    if (skipKeys === undefined || skipKeys.size === 0) {
+      const [next] = await pg<{ key: string; after_from_id: string }[]>`
+        SELECT key, after_from_id
+        FROM link_wake
+        WHERE atom_id = ${WAKE_RUNNING_ID}::text COLLATE "C"
+          AND key > ${afterKey}::text COLLATE "C"
+        ORDER BY key ASC
+        LIMIT 1
+      `;
+      if (next !== undefined) return next;
+      const [first] = await pg<{ key: string; after_from_id: string }[]>`
+        SELECT key, after_from_id
+        FROM link_wake
+        WHERE atom_id = ${WAKE_RUNNING_ID}::text COLLATE "C"
+        ORDER BY key ASC
+        LIMIT 1
+      `;
+      return first ?? null;
+    }
+    const skip = [...skipKeys];
+    const [next] = await pg<{ key: string; after_from_id: string }[]>`
+      SELECT key, after_from_id
+      FROM link_wake
+      WHERE atom_id = ${WAKE_RUNNING_ID}::text COLLATE "C"
+        AND key > ${afterKey}::text COLLATE "C"
+        AND NOT EXISTS (
+          SELECT 1 FROM UNNEST(${pg.array(skip, "TEXT")}::text[]) AS s(key) WHERE s.key COLLATE "C" = link_wake.key
+        )
+      ORDER BY key ASC
+      LIMIT 1
+    `;
+    if (next !== undefined) return next;
+    const [first] = await pg<{ key: string; after_from_id: string }[]>`
+      SELECT key, after_from_id
+      FROM link_wake
+      WHERE atom_id = ${WAKE_RUNNING_ID}::text COLLATE "C"
+        AND NOT EXISTS (
+          SELECT 1 FROM UNNEST(${pg.array(skip, "TEXT")}::text[]) AS s(key) WHERE s.key COLLATE "C" = link_wake.key
+        )
+      ORDER BY key ASC
+      LIMIT 1
+    `;
+    return first ?? null;
+  }
+
+  async #enqueueLinkWakesPg(pg: TransactionSQL, ws: PgWriteState, keys: readonly string[]): Promise<number> {
+    if (keys.length === 0) return 0;
+    const unique = [...new Set(keys)];
+    const rows = await pg<{ key: string }[]>`
+      INSERT INTO link_wake (key, atom_id, after_from_id)
+      SELECT w.key COLLATE "C",
+             CASE WHEN EXISTS (
+               SELECT 1 FROM link_wake r WHERE r.key = w.key COLLATE "C" AND r.atom_id = ${WAKE_RUNNING_ID}::text COLLATE "C"
+             ) THEN ${WAKE_AGAIN_ID}::text COLLATE "C" ELSE ${WAKE_RUNNING_ID}::text COLLATE "C" END,
+             ''
+      FROM (SELECT DISTINCT key FROM UNNEST(${pg.array(unique, "TEXT")}::text[]) AS t(key)) w
+      WHERE EXISTS (
+        SELECT 1 FROM atom_link_pending p WHERE p.key = w.key COLLATE "C"
+      )
+      ON CONFLICT (key, atom_id) DO NOTHING
+      RETURNING key
+    `;
+    for (const r of rows) ws.linkWakeKeys.push(r.key);
+    return rows.length;
+  }
+
+  async #finishLinkWakePg(pg: TransactionSQL, key: string, afterFromId: string, done: boolean): Promise<void> {
+    if (!done) {
+      await pg`
+        UPDATE link_wake
+        SET after_from_id = ${afterFromId}::text COLLATE "C"
+        WHERE key = ${key}::text COLLATE "C" AND atom_id = ${WAKE_RUNNING_ID}::text COLLATE "C"
+      `;
+      return;
+    }
+    await pg`
+      DELETE FROM link_wake
+      WHERE key = ${key}::text COLLATE "C" AND atom_id = ${WAKE_RUNNING_ID}::text COLLATE "C"
+    `;
+    await pg`
+      UPDATE link_wake
+      SET atom_id = ${WAKE_RUNNING_ID}::text COLLATE "C", after_from_id = ''
+      WHERE key = ${key}::text COLLATE "C" AND atom_id = ${WAKE_AGAIN_ID}::text COLLATE "C"
+    `;
+  }
+
+  async #applyBulkEdgeOpsPg(pg: TransactionSQL, ws: PgWriteState, ops: BulkEdgeOps): Promise<void> {
     const delE = ops.deleteEdges;
     const insE = ops.insertEdges;
     const delP = ops.deletePending;
@@ -5014,16 +5412,139 @@ export class PostgresKernel implements Kernel {
     if (insP && insP.length > 0) {
       for (let i = 0; i < insP.length; i += 1000) {
         const s = insP.slice(i, i + 1000);
-        await pg`
+        const inserted = await pg<{ from_id: string }[]>`
           INSERT INTO atom_link_pending (from_id, key)
-          SELECT from_id, key FROM UNNEST(
+          SELECT from_id COLLATE "C", key COLLATE "C" FROM UNNEST(
             ${pg.array(s.map(x => x.from_id), "TEXT")}::text[],
             ${pg.array(s.map(x => x.key), "TEXT")}::text[]
           ) AS t(from_id, key)
           ON CONFLICT DO NOTHING
+          RETURNING from_id
         `;
+        if (inserted.length > 0) ws.linkPendingAdded = true;
       }
     }
+  }
+
+  async #linkSweepStatePg(pg: TransactionSQL): Promise<LinkSweepState> {
+    const rows = await pg<{ name: string; value: string }[]>`
+      SELECT name, value FROM store WHERE name IN ('link_parser', 'link_sweep_cursor', 'link_daily_at', 'link_daily_cursor')
+    `;
+    const map = new Map<string, string>();
+    for (const r of rows) map.set(r.name, r.value);
+    const cur = decodeDailyCursor(map.get("link_daily_cursor"));
+    return {
+      parser: map.get("link_parser") ?? null,
+      cursor: map.get("link_sweep_cursor") ?? "",
+      dailyAt: parseLinkDailyAt(map.get("link_daily_at")),
+      dailyCursorFrom: cur.from,
+      dailyCursorKey: cur.key,
+    };
+  }
+
+  async #setLinkSweepStatePg(
+    pg: TransactionSQL,
+    patch: { parser?: string; cursor?: string; dailyAt?: number; dailyCursor?: string },
+  ): Promise<void> {
+    const pairs: [string, string][] = [];
+    if (patch.parser !== undefined) pairs.push(["link_parser", patch.parser]);
+    if (patch.cursor !== undefined) pairs.push(["link_sweep_cursor", patch.cursor]);
+    if (patch.dailyAt !== undefined) pairs.push(["link_daily_at", String(Math.floor(patch.dailyAt))]);
+    if (patch.dailyCursor !== undefined) pairs.push(["link_daily_cursor", patch.dailyCursor]);
+    if (pairs.length === 0) return;
+    await pg`
+      INSERT INTO store (name, value)
+      SELECT name COLLATE "C", value FROM UNNEST(
+        ${pg.array(pairs.map(p => p[0]), "TEXT")}::text[],
+        ${pg.array(pairs.map(p => p[1]), "TEXT")}::text[]
+      ) AS t(name, value)
+      ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
+    `;
+  }
+
+  async #atomsForLinkSweepPg(pg: TransactionSQL, afterId: string, limit: number): Promise<{ id: Id; doc_bytes: number }[]> {
+    if (limit <= 0) return [];
+    return await pg<{ id: string; doc_bytes: number }[]>`
+      SELECT id, COALESCE(octet_length(doc), 0)::int AS doc_bytes
+      FROM atom
+      WHERE id > ${afterId}::text COLLATE "C"
+      ORDER BY id ASC
+      LIMIT ${limit}
+    `;
+  }
+
+  async #backfillTextAuthorsPg(
+    pg: TransactionSQL,
+    rows: readonly { id: Id; text_by: string; text_via: string | null }[],
+  ): Promise<void> {
+    if (rows.length === 0) return;
+    // Strict `text_by IS NULL`: never overwrite system `""` or existing writers, and leave revision/updated_at/change untouched.
+    await pg`
+      UPDATE atom a
+      SET text_by = t.text_by COLLATE "C",
+          text_via = t.text_via COLLATE "C"
+      FROM UNNEST(
+        ${pg.array(rows.map(r => r.id), "TEXT")}::text[],
+        ${pg.array(rows.map(r => r.text_by), "TEXT")}::text[],
+        ${pg.array(rows.map(r => r.text_via), "TEXT")}::text[]
+      ) AS t(id, text_by, text_via)
+      WHERE a.id = t.id COLLATE "C"
+        AND a.text_by IS NULL
+    `;
+  }
+
+  async #markLinkSweepNeededPg(pg: TransactionSQL, ws: PgWriteState): Promise<void> {
+    await this.#setLinkSweepStatePg(pg, { parser: "", cursor: "" });
+    ws.linkSweepNeeded = true;
+  }
+
+  async #hasPendingLinksPg(pg: TransactionSQL): Promise<boolean> {
+    const [row] = await pg<{ one: number }[]>`SELECT 1 AS one FROM atom_link_pending LIMIT 1`;
+    return row !== undefined;
+  }
+
+  async #pendingLinksPagePg(
+    pg: TransactionSQL,
+    afterFromId: string,
+    afterKey: string,
+    limit: number,
+  ): Promise<{ from_id: Id; key: string; doc_bytes: number }[]> {
+    if (limit <= 0) return [];
+    return await pg<{ from_id: string; key: string; doc_bytes: number }[]>`
+      SELECT p.from_id, p.key, COALESCE(octet_length(a.doc), 0)::int AS doc_bytes
+      FROM atom_link_pending p
+      LEFT JOIN atom a ON a.id = p.from_id
+      WHERE (p.from_id, p.key) > (${afterFromId}::text COLLATE "C", ${afterKey}::text COLLATE "C")
+        AND NOT EXISTS (
+          SELECT 1 FROM bin_link b
+          WHERE b.from_id = p.from_id AND b.key = p.key AND b.to_id <> ''
+        )
+      ORDER BY p.from_id ASC, p.key ASC
+      LIMIT ${limit}
+    `;
+  }
+
+  async #existingFoldedNameKeysPg(pg: TransactionSQL, foldedKeys: readonly string[]): Promise<Set<string>> {
+    const out = new Set<string>();
+    if (foldedKeys.length === 0) return out;
+    const { allNorms, originalsByNorm } = expandPendingLookupNorms(foldedKeys);
+    if (allNorms.length === 0) return out;
+    const rows = await pg<{ norm_key: string }[]>`
+      SELECT q.norm_key
+      FROM UNNEST(${pg.array(allNorms, "TEXT")}::text[]) AS q(norm_key)
+      WHERE EXISTS (
+        SELECT 1 FROM name_key nk
+        WHERE nk.word = 0 AND nk.key = q.norm_key COLLATE "C"
+        LIMIT 1
+      )
+    `;
+    for (const r of rows) {
+      const origs = originalsByNorm.get(r.norm_key);
+      if (origs !== undefined) {
+        for (const o of origs) out.add(o);
+      }
+    }
+    return out;
   }
 
   async #deleteBinEntryPg(pg: TransactionSQL, binId: Id, ownerId: Id | null, nowMs: number): Promise<boolean> {

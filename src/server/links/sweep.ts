@@ -1,0 +1,674 @@
+// GR3 (d4): resumable background link/ref/trigger sweep over existing notes under STORE_WRITE_LOCK (`CL3`, zero timers at idle `DI14`).
+// Reuses the shared resolver and access checks from `d3b` and backfills `(text_by, text_via)` strictly where `text_by IS NULL`.
+
+import { AtomError, type Atom, type Id } from "../../../contract/model";
+import {
+  LINK_PARSER_FINGERPRINT,
+  LINK_SWEEP_ATOM_LIMIT,
+  LINK_SWEEP_DOC_BYTES_MAX,
+  LINK_SWEEP_LINKS_MAX,
+  type EdgeKind,
+  type EdgeRow,
+} from "../../kernel/edges";
+import { isTransientStoreError } from "../../kernel/failures";
+import { fold } from "../../kernel/fold";
+import type { Kernel, KernelReader, Place } from "../../kernel/kernel";
+import { extractLinks, type ParsedLink } from "../../kernel/links";
+import type { Log } from "../serve";
+import { remembering } from "../types/read";
+import { collectRefTargets, collectTriggerTargets, makeTriggerLookupCtx, type RefRuleCache } from "./refs";
+import { resolveNameLinksBatch, type NameLinkEntry } from "./resolve-names";
+import { resolvePathLinks } from "./resolve-paths";
+import {
+  asPathArray,
+  canWriteLinksForAtom,
+  EDGE_CAP_PER_KIND,
+  isEligiblePlace,
+  loadEligibility,
+  loadLiveAuthors,
+  type LinkBudget,
+} from "./shared";
+
+const BUSY_WAIT_MS = 50;
+const ILLNESS_RETRY_MAX_MS = 5 * 60 * 1000;
+
+export interface LinkSweepSliceResult {
+  examined: number;
+  backfilled: number;
+  resolved: number;
+  pending: number;
+  done: boolean;
+  elapsedMs: number;
+}
+
+export interface LinkSweeper {
+  /** Nudges the sweeper to finish any pending link sweep pass. */
+  kick(): void;
+  /** Waits until no sweep work is in flight or pending. */
+  drain(): Promise<void>;
+  /** Stops scheduling further sweep slices before the kernel closes. */
+  stop(): Promise<void>;
+}
+
+/** GR3 (d4): true only while the initial/parser-change/post-ST8 link sweep is unfinished (never during daily rounds). */
+export async function isLinkSweepCatchingUp(tx: KernelReader): Promise<boolean> {
+  const state = await tx.linkSweepState();
+  return state.parser !== LINK_PARSER_FINGERPRINT || state.cursor !== "";
+}
+
+/**
+ * GR3 (d4): runs one bounded sweep slice under `STORE_WRITE_LOCK` (`CL3`).
+ * Returns `null` when `store['link_parser']` already matches and `store['link_sweep_cursor']` is empty.
+ */
+export async function runLinkSweepSlice(
+  kernel: Kernel,
+  opts: {
+    atomLimit?: number;
+    maxDocBytes?: number;
+    maxLinks?: number;
+    parserFingerprint?: string;
+    onlyId?: Id;
+    onBatch?: (info: {
+      ids: readonly Id[];
+      hasMore: boolean;
+      sweepingMark: string;
+      prevParser: string | null;
+      prevCursor: string;
+    }) => void;
+    now?: () => number;
+    tryNow?: boolean;
+  } = {},
+): Promise<LinkSweepSliceResult | null> {
+  const atomLimit = Math.min(1_000, opts.atomLimit ?? LINK_SWEEP_ATOM_LIMIT);
+  const maxDocBytes = opts.maxDocBytes ?? LINK_SWEEP_DOC_BYTES_MAX;
+  const maxLinks = opts.maxLinks ?? LINK_SWEEP_LINKS_MAX;
+  const fingerprint = opts.parserFingerprint ?? LINK_PARSER_FINGERPRINT;
+  const nowMs = (opts.now ?? Date.now)();
+  const t0 = performance.now();
+
+  const runTx = opts.tryNow ? kernel.tryTransaction.bind(kernel) : kernel.transaction.bind(kernel);
+  return await runTx(async tx => {
+    const sweepingMark = `sweeping:${fingerprint}`;
+    let batchIds: Id[];
+    let hasMore = false;
+    let nextCursor = "";
+
+    if (opts.onlyId !== undefined) {
+      batchIds = [opts.onlyId];
+    } else {
+      const state = await tx.linkSweepState();
+      if (state.parser === fingerprint && state.cursor === "") return null;
+
+      const resumingSame = state.parser === sweepingMark;
+      // When starting a sweep due to missing/changed parser fingerprint, reset cursor cleanly;
+      // when resuming the same unfinished sweep pass, continue strictly after `state.cursor`.
+      const afterId = resumingSame ? state.cursor : "";
+      const rawRows = await tx.atomsForLinkSweep(afterId, atomLimit + 1);
+      if (rawRows.length === 0) {
+        await tx.setLinkSweepState({ parser: fingerprint, cursor: "" });
+        return { examined: 0, backfilled: 0, resolved: 0, pending: 0, done: true, elapsedMs: performance.now() - t0 };
+      }
+
+      batchIds = [];
+      let docBytesUsed = 0;
+      for (const row of rawRows) {
+        if (batchIds.length >= atomLimit) break;
+        if (batchIds.length > 0 && docBytesUsed + row.doc_bytes > maxDocBytes) break;
+        batchIds.push(row.id);
+        docBytesUsed += row.doc_bytes;
+      }
+      hasMore = rawRows.length > batchIds.length;
+      nextCursor = hasMore ? batchIds[batchIds.length - 1]! : "";
+      opts.onBatch?.({ ids: batchIds, hasMore, sweepingMark, prevParser: state.parser, prevCursor: state.cursor });
+    }
+
+    const atoms = await tx.getMany(batchIds);
+    const authors = await tx.textAuthorsByIds(batchIds);
+    const existingAllEdges = await tx.edgesFrom(batchIds);
+    const existingAllPending = await tx.pendingLinksFrom(batchIds);
+    const baseCtx = await loadEligibility(tx);
+
+    const edgesByFrom = new Map<Id, EdgeRow[]>();
+    const pendingByFrom = new Map<Id, Set<string>>();
+    const existingTargetIds = new Set<Id>();
+    for (const e of existingAllEdges) {
+      let list = edgesByFrom.get(e.from_id);
+      if (list === undefined) {
+        list = [];
+        edgesByFrom.set(e.from_id, list);
+      }
+      list.push(e);
+      if (e.kind === "link") existingTargetIds.add(e.to_id);
+    }
+    for (const p of existingAllPending) {
+      let set = pendingByFrom.get(p.from_id);
+      if (set === undefined) {
+        set = new Set();
+        pendingByFrom.set(p.from_id, set);
+      }
+      set.add(p.key);
+    }
+
+    const targetPlaces = existingTargetIds.size > 0 ? await tx.places([...existingTargetIds]) : new Map<Id, Place>();
+    const eligibleTargets = new Set<Id>();
+    for (const [id, p] of targetPlaces) {
+      if (await isEligiblePlace(baseCtx, { id: p.id, path: asPathArray(p.path), type: p.type, name: p.name })) {
+        eligibleTargets.add(id);
+      }
+    }
+
+    const deleteEdges: { from_id: Id; kind: EdgeKind; anchor_key: string; to_id: Id }[] = [];
+    const insertEdges: { from_id: Id; kind: EdgeKind; anchor_key: string; to_id: Id }[] = [];
+    const deletePending: { from_id: Id; key: string }[] = [];
+    const insertPending: { from_id: Id; key: string }[] = [];
+
+    // Collect effective `(textBy, textVia)` pairs across eligible notes so one batch validates all users/agents.
+    interface SweepNote {
+      atom: Atom;
+      text: string | null;
+      parsed: ParsedLink[] | null;
+      effectiveBy: string | null;
+      effectiveVia: string | null;
+      needsBackfill: boolean;
+      existingLinks: EdgeRow[];
+      existingLinkByKey: Map<string, Id>;
+      existingPending: Set<string>;
+    }
+    const eligibleNotes: SweepNote[] = [];
+    const authorPairs: { textBy: Id; textVia: Id | null }[] = [];
+
+    for (const atom of atoms) {
+      const existing = edgesByFrom.get(atom.id) ?? [];
+      const existingPend = pendingByFrom.get(atom.id) ?? new Set<string>();
+      const eligible = await isEligiblePlace(baseCtx, { id: atom.id, path: atom.path, type: atom.type, name: atom.name });
+      if (!eligible) {
+        for (const e of existing) deleteEdges.push({ from_id: atom.id, kind: e.kind, anchor_key: e.anchor_key, to_id: e.to_id });
+        for (const k of existingPend) deletePending.push({ from_id: atom.id, key: k });
+        continue;
+      }
+
+      const text = typeof atom.doc.text === "string" ? atom.doc.text : null;
+      const auth = authors.get(atom.id);
+      // Security invariant #1: strict SQL/JS `=== null` (NEVER falsy `!text_by`, so system `""` cannot be laundered).
+      const isNullAuthor = auth !== undefined && auth.text_by === null;
+      const needsBackfill = text !== null && isNullAuthor;
+      let effectiveBy: string | null = null;
+      let effectiveVia: string | null = null;
+      if (auth !== undefined) {
+        if (isNullAuthor) {
+          // Security invariants #2 & #3: copy `updated_via` verbatim with `updated_by`; null/empty becomes `("", null)`.
+          effectiveBy = auth.updated_by !== null && auth.updated_by !== "" ? auth.updated_by : "";
+          effectiveVia = effectiveBy !== "" ? auth.updated_via : null;
+        } else {
+          effectiveBy = auth.text_by;
+          effectiveVia = auth.text_via;
+        }
+      }
+      if (effectiveBy !== null && effectiveBy !== "") {
+        authorPairs.push({ textBy: effectiveBy, textVia: effectiveVia });
+      }
+
+      const existingLinks: EdgeRow[] = [];
+      const existingLinkByKey = new Map<string, Id>();
+      for (const e of existing) {
+        if (e.kind !== "link") continue;
+        existingLinks.push(e);
+        // Carry over old anchors by `fold(stored key)` when the target still exists and is eligible.
+        if (eligibleTargets.has(e.to_id)) {
+          const fk = fold(e.anchor_key);
+          if (!existingLinkByKey.has(fk)) existingLinkByKey.set(fk, e.to_id);
+        }
+      }
+
+      eligibleNotes.push({
+        atom,
+        text,
+        parsed: text !== null ? extractLinks(text) : null,
+        effectiveBy,
+        effectiveVia,
+        needsBackfill,
+        existingLinks,
+        existingLinkByKey,
+        existingPending: existingPend,
+      });
+    }
+
+    const authorInfo =
+      authorPairs.length > 0 ? await loadLiveAuthors(tx, baseCtx, authorPairs, nowMs) : null;
+
+    // Finalize backfill rows (deleted/missing `updated_by` user permanently becomes `("", null)`).
+    const backfillRows: { id: Id; text_by: string; text_via: string | null }[] = [];
+    for (const n of eligibleNotes) {
+      if (!n.needsBackfill) continue;
+      if (n.effectiveBy !== null && n.effectiveBy !== "" && authorInfo?.existingUsers.has(n.effectiveBy)) {
+        backfillRows.push({ id: n.atom.id, text_by: n.effectiveBy, text_via: n.effectiveVia });
+      } else {
+        backfillRows.push({ id: n.atom.id, text_by: "", text_via: null });
+      }
+    }
+
+    // Group notes eligible to resolve new links by valid live `(effectiveBy, effectiveVia)`.
+    const groupByAuthor = new Map<string, SweepNote[]>();
+    const desiredEdgesByNote = new Map<Id, Map<string, Id>>();
+    const desiredPendingByNote = new Map<Id, Set<string>>();
+
+    for (const n of eligibleNotes) {
+      const desiredEdges = new Map<string, Id>();
+      const desiredPending = new Set<string>();
+      desiredEdgesByNote.set(n.atom.id, desiredEdges);
+      desiredPendingByNote.set(n.atom.id, desiredPending);
+
+      if (n.parsed === null) continue;
+      // Always preserve valid existing anchors whose folded key still appears in the note text.
+      for (const link of n.parsed) {
+        if (desiredEdges.size >= EDGE_CAP_PER_KIND) break;
+        const kept = n.existingLinkByKey.get(link.key);
+        if (kept !== undefined && kept !== n.atom.id) {
+          desiredEdges.set(link.key, kept);
+        }
+      }
+      // Where the author exists (`text_by` not `""` and not `null`, and not a deleted user), record every
+      // unresolved key in the note's own text as waiting so disabled/expired/unauthorized authors link later on wake/daily round.
+      const queueUnresolvedAsPending = () => {
+        if (n.effectiveBy === null || n.effectiveBy === "" || n.parsed === null) return;
+        if (!authorInfo?.existingUsers.has(n.effectiveBy)) return;
+        for (const link of n.parsed) {
+          if (desiredEdges.size >= EDGE_CAP_PER_KIND) break;
+          if (!desiredEdges.has(link.key)) desiredPending.add(link.key);
+        }
+      };
+      if (n.effectiveBy === null || n.effectiveBy === "" || authorInfo === null) {
+        queueUnresolvedAsPending();
+        continue;
+      }
+      const authorKey = `${n.effectiveBy}\0${n.effectiveVia ?? ""}`;
+      if (!authorInfo.askerByAuthor.has(authorKey)) {
+        queueUnresolvedAsPending();
+        continue;
+      }
+      let list = groupByAuthor.get(authorKey);
+      if (list === undefined) {
+        list = [];
+        groupByAuthor.set(authorKey, list);
+      }
+      list.push(n);
+    }
+
+    let linksBudgetUsed = 0;
+    const nameEntries: NameLinkEntry[] = [];
+    const nameEntryNotes: SweepNote[] = [];
+    const pathJobs: { note: SweepNote; asker: NonNullable<typeof authorInfo>["askerByAuthor"] extends Map<string, infer V> ? V : never; ctx: NonNullable<typeof authorInfo>["userCtx"]; links: ParsedLink[] }[] = [];
+
+    if (authorInfo !== null) {
+      for (const [authorKey, list] of groupByAuthor) {
+        const asker = authorInfo.askerByAuthor.get(authorKey)!;
+        const ctx = asker.agent !== undefined ? authorInfo.agentCtx : authorInfo.userCtx;
+        const permsMap = await tx.canMany(asker.user, ["atom.get", "atom.edit"], list.map(n => n.atom.id));
+        const scopeCache = new Map<Id, boolean>();
+        for (const n of list) {
+          const ok = await canWriteLinksForAtom(tx, asker, n.atom, ctx, {
+            checkAccess: true,
+            precheckedPerms: permsMap.get(n.atom.id) ?? new Set(),
+            scopeCache,
+          });
+          if (!ok) {
+            const desiredEdges = desiredEdgesByNote.get(n.atom.id)!;
+            const desiredPending = desiredPendingByNote.get(n.atom.id)!;
+            for (const link of n.parsed!) {
+              if (desiredEdges.size >= EDGE_CAP_PER_KIND) break;
+              if (!desiredEdges.has(link.key)) desiredPending.add(link.key);
+            }
+            continue;
+          }
+          const desiredEdges = desiredEdgesByNote.get(n.atom.id)!;
+          const desiredPending = desiredPendingByNote.get(n.atom.id)!;
+          const notePaths: ParsedLink[] = [];
+          for (const link of n.parsed!) {
+            if (desiredEdges.has(link.key)) continue;
+            if (desiredEdges.size + notePaths.length >= EDGE_CAP_PER_KIND) break;
+            if (linksBudgetUsed >= maxLinks) {
+              desiredPending.add(link.key);
+              continue;
+            }
+            linksBudgetUsed++;
+            if (link.isPath) {
+              notePaths.push(link);
+            } else {
+              nameEntries.push({ note: n.atom, link, asker, ctx, authorKey });
+              nameEntryNotes.push(n);
+            }
+          }
+          if (notePaths.length > 0) {
+            pathJobs.push({ note: n, asker, ctx, links: notePaths });
+          }
+        }
+      }
+    }
+
+    if (nameEntries.length > 0) {
+      const resolved = await resolveNameLinksBatch(tx, nameEntries);
+      for (let i = 0; i < nameEntries.length; i++) {
+        const note = nameEntryNotes[i]!;
+        const key = nameEntries[i]!.link.key;
+        const toId = resolved[i]!;
+        const desiredEdges = desiredEdgesByNote.get(note.atom.id)!;
+        const desiredPending = desiredPendingByNote.get(note.atom.id)!;
+        if (toId !== null && toId !== note.atom.id && desiredEdges.size < EDGE_CAP_PER_KIND) {
+          desiredEdges.set(key, toId);
+        } else {
+          desiredPending.add(key);
+        }
+      }
+    }
+
+    for (const job of pathJobs) {
+      const budget: LinkBudget = { looksUsed: 0 };
+      const res = await resolvePathLinks(tx, job.asker, job.ctx, job.note.atom, job.links, budget);
+      const desiredEdges = desiredEdgesByNote.get(job.note.atom.id)!;
+      const desiredPending = desiredPendingByNote.get(job.note.atom.id)!;
+      for (const [k, toId] of res.resolved) {
+        if (toId !== job.note.atom.id && desiredEdges.size < EDGE_CAP_PER_KIND) desiredEdges.set(k, toId);
+      }
+      for (const k of res.pending) desiredPending.add(k);
+    }
+
+    // Diff `'link'` edges and pending rows for every eligible note.
+    let resolvedCount = 0;
+    let pendingCount = 0;
+    for (const n of eligibleNotes) {
+      const desiredEdges = desiredEdgesByNote.get(n.atom.id)!;
+      const desiredPending = desiredPendingByNote.get(n.atom.id)!;
+      const prevByKey = new Map<string, Id>();
+      for (const e of n.existingLinks) {
+        prevByKey.set(e.anchor_key, e.to_id);
+        if (desiredEdges.get(e.anchor_key) !== e.to_id) {
+          deleteEdges.push({ from_id: n.atom.id, kind: "link", anchor_key: e.anchor_key, to_id: e.to_id });
+        }
+      }
+      for (const [k, toId] of desiredEdges) {
+        if (prevByKey.get(k) !== toId) {
+          insertEdges.push({ from_id: n.atom.id, kind: "link", anchor_key: k, to_id: toId });
+          resolvedCount++;
+        }
+      }
+      for (const k of n.existingPending) {
+        if (!desiredPending.has(k)) deletePending.push({ from_id: n.atom.id, key: k });
+      }
+      for (const k of desiredPending) {
+        if (!n.existingPending.has(k)) {
+          insertPending.push({ from_id: n.atom.id, key: k });
+          pendingCount++;
+        }
+      }
+    }
+
+    // Sync `'ref'` and `'trigger'` edges for eligible notes under one shared `remembering` cache.
+    await remembering(tx, async () => {
+      const refCache: RefRuleCache = new Map();
+      const trigCtx = makeTriggerLookupCtx();
+      for (const n of eligibleNotes) {
+        const existing = edgesByFrom.get(n.atom.id) ?? [];
+        const prevRef = new Set(existing.filter(e => e.kind === "ref").map(e => e.to_id));
+        const prevTrig = new Set(existing.filter(e => e.kind === "trigger").map(e => e.to_id));
+        const nextRef = new Set(await collectRefTargets(tx, baseCtx, n.atom, refCache));
+        const nextTrig = new Set(await collectTriggerTargets(tx, baseCtx, n.atom, trigCtx));
+        for (const toId of prevRef) {
+          if (!nextRef.has(toId)) deleteEdges.push({ from_id: n.atom.id, kind: "ref", anchor_key: "", to_id: toId });
+        }
+        for (const toId of nextRef) {
+          if (!prevRef.has(toId)) insertEdges.push({ from_id: n.atom.id, kind: "ref", anchor_key: "", to_id: toId });
+        }
+        for (const toId of prevTrig) {
+          if (!nextTrig.has(toId)) deleteEdges.push({ from_id: n.atom.id, kind: "trigger", anchor_key: "", to_id: toId });
+        }
+        for (const toId of nextTrig) {
+          if (!prevTrig.has(toId)) insertEdges.push({ from_id: n.atom.id, kind: "trigger", anchor_key: "", to_id: toId });
+        }
+      }
+    });
+
+    await tx.backfillTextAuthors(backfillRows);
+    await tx.applyBulkEdgeOps({ deleteEdges, insertEdges, deletePending, insertPending });
+
+    if (opts.onlyId === undefined) {
+      if (hasMore) {
+        await tx.setLinkSweepState({ parser: sweepingMark, cursor: nextCursor });
+      } else {
+        await tx.setLinkSweepState({ parser: fingerprint, cursor: "" });
+      }
+    }
+
+    return {
+      examined: batchIds.length,
+      backfilled: backfillRows.length,
+      resolved: resolvedCount,
+      pending: pendingCount,
+      done: !hasMore,
+      elapsedMs: performance.now() - t0,
+    };
+  });
+}
+
+/**
+ * GR3 (d4), DI14: background link sweeper matching `src/server/search/sweep.ts`.
+ * Checks `linkSweepState()` once on startup and drains slices until finished; zero timers at idle.
+ */
+export function openLinkSweeper(
+  kernel: Kernel,
+  log: Log,
+  opts: {
+    atomLimit?: number;
+    maxDocBytes?: number;
+    maxLinks?: number;
+    parserFingerprint?: string;
+    now?: () => number;
+  } = {},
+): LinkSweeper {
+  let stopped = false;
+  let running = false;
+  let again = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let wakePause: (() => void) | null = null;
+  let waiters: (() => void)[] = [];
+  let inFlight: Promise<void> | null = null;
+
+  const finishWaiters = () => {
+    const list = waiters;
+    waiters = [];
+    for (const resolve of list) resolve();
+  };
+
+  const pause = (ms: number): Promise<void> =>
+    new Promise(resolve => {
+      if (stopped) return resolve();
+      wakePause = () => {
+        wakePause = null;
+        resolve();
+      };
+      timer = setTimeout(() => {
+        timer = null;
+        const done = wakePause;
+        wakePause = null;
+        done?.();
+      }, ms);
+      timer.unref();
+    });
+
+  const fingerprint = opts.parserFingerprint ?? LINK_PARSER_FINGERPRINT;
+  const run = async (): Promise<void> => {
+    running = true;
+    let illnessBackoffMs = BUSY_WAIT_MS;
+    let illnessLogged = false;
+    const logIllness = (msg: string, err: unknown) => {
+      if (!illnessLogged) {
+        illnessLogged = true;
+        log.error(msg, err);
+      }
+    };
+    const waitIllness = async () => {
+      again = true;
+      await pause(illnessBackoffMs);
+      illnessBackoffMs = Math.min(ILLNESS_RETRY_MAX_MS, illnessBackoffMs * 2);
+    };
+    try {
+      await pause(0);
+      while (!stopped) {
+        again = false;
+        let batchInfo: {
+          ids: readonly Id[];
+          hasMore: boolean;
+          sweepingMark: string;
+          prevParser: string | null;
+          prevCursor: string;
+        } | null = null;
+        let res: LinkSweepSliceResult | null = null;
+        try {
+          res = await runLinkSweepSlice(kernel, {
+            atomLimit: opts.atomLimit,
+            maxDocBytes: opts.maxDocBytes,
+            maxLinks: opts.maxLinks,
+            parserFingerprint: opts.parserFingerprint,
+            onBatch: info => {
+              batchInfo = info;
+            },
+            now: opts.now,
+          });
+          illnessBackoffMs = BUSY_WAIT_MS;
+          illnessLogged = false;
+        } catch (error) {
+          if (error instanceof AtomError && error.code === "store.closed") break;
+          if (error instanceof AtomError && error.code === "store.busy") {
+            again = true;
+            await pause(BUSY_WAIT_MS);
+            continue;
+          }
+          if (isTransientStoreError(error)) {
+            logIllness("link sweep waiting for store", error);
+            await waitIllness();
+            continue;
+          }
+          const info = batchInfo as {
+            ids: readonly Id[];
+            hasMore: boolean;
+            sweepingMark: string;
+            prevParser: string | null;
+            prevCursor: string;
+          } | null;
+          if (info === null || info.ids.length === 0) {
+            logIllness("link sweep slice failed", error);
+            await waitIllness();
+            continue;
+          }
+          // Isolate one atom at a time, skipping only if another atom in the slice passed
+          // (or, for a 1-atom slice, if the CAS cursor write itself succeeds right after it).
+          let passed = 0;
+          let storeIll = false;
+          let storeErr: unknown = error;
+          const failedIds: Id[] = [];
+          for (const id of info.ids) {
+            if (stopped) return;
+            try {
+              await runLinkSweepSlice(kernel, {
+                atomLimit: 1,
+                maxDocBytes: opts.maxDocBytes,
+                maxLinks: opts.maxLinks,
+                parserFingerprint: opts.parserFingerprint,
+                onlyId: id,
+                now: opts.now,
+              });
+              passed++;
+            } catch (singleErr) {
+              if (singleErr instanceof AtomError && singleErr.code === "store.closed") return;
+              if (isTransientStoreError(singleErr)) {
+                storeIll = true;
+                storeErr = singleErr;
+                break;
+              }
+              failedIds.push(id);
+            }
+          }
+          if (storeIll || (info.ids.length > 1 && passed === 0)) {
+            logIllness("link sweep waiting for store", storeErr);
+            await waitIllness();
+            continue;
+          }
+          const lastId = info.ids[info.ids.length - 1]!;
+          let casAdvanced = false;
+          try {
+            // Compare-and-set cursor only when parser and cursor still match what this batch read.
+            casAdvanced = await kernel.transaction(async tx => {
+              const cur = await tx.linkSweepState();
+              if (cur.parser !== info.prevParser || cur.cursor !== info.prevCursor) return false;
+              if (info.hasMore) {
+                await tx.setLinkSweepState({ parser: info.sweepingMark, cursor: lastId });
+              } else {
+                await tx.setLinkSweepState({ parser: fingerprint, cursor: "" });
+              }
+              return true;
+            });
+          } catch (cursorErr) {
+            if (cursorErr instanceof AtomError && cursorErr.code === "store.closed") break;
+            logIllness("link sweep waiting for store", cursorErr);
+            await waitIllness();
+            continue;
+          }
+          if (casAdvanced) {
+            for (const id of failedIds) log.error("link sweep skipped atom", { id });
+          }
+          illnessBackoffMs = BUSY_WAIT_MS;
+          illnessLogged = false;
+          if (!info.hasMore && !again) break;
+          await pause(0);
+          continue;
+        }
+        if ((res === null || res.done) && !again) break;
+        const restMs = res === null ? 0 : Math.min(50, Math.max(0, Math.ceil(res.elapsedMs)));
+        await pause(restMs);
+      }
+    } finally {
+      running = false;
+      finishWaiters();
+    }
+  };
+
+  const kick = () => {
+    if (stopped) return;
+    again = true;
+    if (!running) {
+      const p = run().finally(() => {
+        if (inFlight === p) inFlight = null;
+      });
+      inFlight = p;
+    }
+  };
+
+  const unsubscribe = kernel.onLinkSweepNeeded(kick);
+  // Startup check: finishes any sweep left unfinished or triggered by parser/ST8 change; zero timers when done.
+  kick();
+
+  return {
+    kick,
+    async drain() {
+      if (stopped) return;
+      if (!running) {
+        await inFlight;
+        return;
+      }
+      await new Promise<void>(resolve => waiters.push(resolve));
+    },
+    async stop() {
+      stopped = true;
+      again = false;
+      unsubscribe();
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      const wake = wakePause;
+      wakePause = null;
+      wake?.();
+      if (inFlight !== null) await inFlight;
+      finishWaiters();
+    },
+  };
+}

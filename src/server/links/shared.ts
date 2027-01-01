@@ -1,14 +1,16 @@
 // GR1–GR3 (Format 18): shared constants, eligibility checks, candidate indexing, and match selection
 // for write-time link/ref/trigger sync, waking, and background sweeps.
 
-import type { Id, JsonObject } from "../../../contract/model";
+import { AtomError, type Atom, type Id, type JsonObject } from "../../../contract/model";
 import { EDGE_CAP_PER_KIND, type LinkCandidate } from "../../kernel/edges";
 import { fold, normalizeNameSep } from "../../kernel/fold";
 import type { KernelReader, Place } from "../../kernel/kernel";
 import { LINK_KEY_MAX_BYTES } from "../../kernel/links";
 import { SEPARATOR } from "../../kernel/rules";
+import { namedBy, stoppedAt } from "../agents/kept";
 import { within, type Asker } from "../asker";
 import { out } from "../atoms";
+import { refuseUpdate } from "../mcp/bans";
 
 /** GR2: visible matches inspected per target before treating a name as ambiguous. */
 export const LINK_VISIBLE_MAX = 64;
@@ -29,7 +31,113 @@ export const COPY_LINK_CHECK_MAX = 2_000;
 export { EDGE_CAP_PER_KIND };
 
 export const GRANT_TYPES = new Set(["atom.rbac", "atom.rbac.user", "atom.rbac.group"]);
+const USER_TYPE = "atom.user";
+const AGENT_TYPE = "atom.agent";
+const AGENT_FOLDER_TYPE = "agent.owner";
 const utf8 = new TextEncoder();
+
+export interface LiveAuthorSet {
+  /** Users that exist as live `atom.user` rows under `users` (even if `doc.off === true`). */
+  existingUsers: Set<Id>;
+  /** Users that exist under `users` AND are not disabled (`doc.off !== true`). */
+  liveUsers: Set<Id>;
+  /** Cached live `Asker` objects keyed by `${textBy}\0${textVia ?? ""}`. */
+  askerByAuthor: Map<string, Asker>;
+  userCtx: EligibilityCtx;
+  agentCtx: EligibilityCtx;
+}
+
+/**
+ * GR2 (d3b, d4): single author-verification helper shared by wake, sweep, and daily round.
+ * Rejects disabled users, missing/deleted/stopped/mismatched agents, and never upgrades an agent to its owner.
+ */
+export async function loadLiveAuthors(
+  tx: KernelReader,
+  baseCtx: EligibilityCtx,
+  pairs: readonly { textBy: Id; textVia: Id | null }[],
+  nowMs: number,
+): Promise<LiveAuthorSet> {
+  const distinctTextBy = new Set<Id>();
+  const distinctTextVia = new Set<Id>();
+  for (const p of pairs) {
+    distinctTextBy.add(p.textBy);
+    if (p.textVia !== null) distinctTextVia.add(p.textVia);
+  }
+  const existingUsers = new Set<Id>();
+  const liveUsers = new Set<Id>();
+  if (distinctTextBy.size > 0) {
+    const usersRoot = await tx.placeByUrn("users");
+    const userAtoms = await tx.getMany([...distinctTextBy]);
+    for (const u of userAtoms) {
+      if (u.type === USER_TYPE && usersRoot !== null && u.parent_id === usersRoot.id) {
+        existingUsers.add(u.id);
+        if (u.doc.off !== true) liveUsers.add(u.id);
+      }
+    }
+  }
+
+  const agentById = new Map<Id, Atom>();
+  const agentFolderById = new Map<Id, Atom>();
+  let agentsRootId: Id | null = null;
+  let signInId: Id | null = null;
+  if (distinctTextVia.size > 0) {
+    const agentsRoot = await tx.placeByUrn("agents");
+    const agentAtoms = await tx.getMany([...distinctTextVia]);
+    const signInPlace = await tx.placeByUrn("settings/sign-in");
+    agentsRootId = agentsRoot?.id ?? null;
+    signInId = signInPlace?.id ?? null;
+    const folderIds = new Set<Id>();
+    for (const ag of agentAtoms) {
+      agentById.set(ag.id, ag);
+      if (ag.parent_id !== null) folderIds.add(ag.parent_id);
+    }
+    if (folderIds.size > 0) {
+      for (const f of await tx.getMany([...folderIds])) agentFolderById.set(f.id, f);
+    }
+  }
+
+  const askerByAuthor = new Map<string, Asker>();
+  for (const p of pairs) {
+    if (!liveUsers.has(p.textBy)) continue;
+    const authorKey = `${p.textBy}\0${p.textVia ?? ""}`;
+    if (askerByAuthor.has(authorKey)) continue;
+    if (p.textVia === null) {
+      askerByAuthor.set(authorKey, Object.freeze<Asker>({ user: p.textBy, how: "session" }));
+      continue;
+    }
+    const ag = agentById.get(p.textVia);
+    if (ag === undefined || ag.type !== AGENT_TYPE || ag.name !== ag.id || ag.parent_id === null) continue;
+    const folder = agentFolderById.get(ag.parent_id);
+    if (
+      folder === undefined ||
+      folder.type !== AGENT_FOLDER_TYPE ||
+      agentsRootId === null ||
+      folder.parent_id !== agentsRootId ||
+      folder.name !== p.textBy
+    ) {
+      continue;
+    }
+    if (stoppedAt(ag, nowMs) !== null) continue;
+    const named = namedBy(ag);
+    askerByAuthor.set(
+      authorKey,
+      Object.freeze<Asker>({
+        user: p.textBy,
+        how: "token",
+        scope: { token: "", permissions: named.permissions, atoms: named.atoms },
+        agent: Object.freeze({ id: p.textVia, owner: p.textBy }),
+      }),
+    );
+  }
+
+  return {
+    existingUsers,
+    liveUsers,
+    askerByAuthor,
+    userCtx: baseCtx,
+    agentCtx: { ...baseCtx, signInId },
+  };
+}
 
 export interface EligibilityCtx {
   hidden: Awaited<ReturnType<typeof out>>;
@@ -64,6 +172,52 @@ export async function isEligiblePlace(
   if (GRANT_TYPES.has(item.type)) return false;
   if (ctx.unindexed.size > 0 && item.path.some(seg => ctx.unindexed.has(seg))) return false;
   if (await ctx.hidden.ofReach({ id: item.id, path: [...item.path], type: item.type, name: item.name })) return false;
+  return true;
+}
+
+/**
+ * GR2 (d3b): single eligibility and access check shared by save and wake.
+ * "A wake does what the author's own next save would do, and nothing else."
+ */
+export async function canWriteLinksForAtom(
+  tx: KernelReader,
+  asker: Asker,
+  atom: Atom,
+  ctx?: EligibilityCtx,
+  opts?: {
+    checkAccess?: boolean;
+    precheckedPerms?: ReadonlySet<string>;
+    scopeCache?: Map<Id, boolean>;
+  },
+): Promise<boolean> {
+  const elig = ctx ?? (await loadEligibility(tx, asker));
+  if (!(await isEligiblePlace(elig, { id: atom.id, path: atom.path, type: atom.type, name: atom.name }))) {
+    return false;
+  }
+  if (elig.signInId !== null && atom.path.includes(elig.signInId)) {
+    return false;
+  }
+  if (!opts?.checkAccess) return true;
+  if (asker.agent !== undefined) {
+    try {
+      await refuseUpdate(tx, atom, undefined);
+    } catch (error) {
+      if (error instanceof AtomError && error.code === "permission.denied") return false;
+      throw error;
+    }
+  }
+  if (opts.precheckedPerms !== undefined) {
+    if (!opts.precheckedPerms.has("atom.get") || !opts.precheckedPerms.has("atom.edit")) return false;
+  } else {
+    const held = await tx.canMany(asker.user, ["atom.get", "atom.edit"], [atom.id]);
+    const perms = held.get(atom.id);
+    if (!perms?.has("atom.get") || !perms?.has("atom.edit")) return false;
+  }
+  if (asker.scope !== undefined) {
+    const meta = { id: atom.id, parent_id: atom.parent_id, system: atom.system };
+    if (!(await within(tx, asker.scope, "atom.get", meta, opts.scopeCache))) return false;
+    if (!(await within(tx, asker.scope, "atom.edit", meta, opts.scopeCache))) return false;
+  }
   return true;
 }
 
