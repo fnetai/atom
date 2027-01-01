@@ -1,1 +1,0 @@
-- `avioos status` now reports whether native vector scanning is active (`vector scan: native` or `vector scan: TypeScript`, and `vector_scan` in `--json`), and `avioos uninstall` cleans up the extracted `<dataDir>/native` cache.

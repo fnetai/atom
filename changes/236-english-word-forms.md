@@ -1,1 +1,0 @@
-- Text search now also matches common regular English word forms (such as `"deploying"` finding `"deploy"`, `"deployed"`, `"deployment"`, and `"deployments"`) after exact matches, without matching irregular forms like `"ran"` for `"running"` or changing non-ASCII/accented words and code identifiers.

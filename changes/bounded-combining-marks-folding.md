@@ -1,1 +1,0 @@
-- Text folding and accent stripping take bounded time for long runs of combining marks (keeping at most 30 consecutive marks before Unicode normalization, matching the UAX #15 Stream-Safe limit).

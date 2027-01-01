@@ -1,2 +1,0 @@
-- You and your agents can ask a question in your own words (`ask`) and get back matching passages with their place and related notes. `ask` works without a model; with an embedding model turned on it also finds passages by meaning.
-- For programs: `POST /api/v1/ask` and MCP tool `ask`.
