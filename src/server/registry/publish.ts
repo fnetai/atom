@@ -107,7 +107,7 @@ async function published(kernel: KernelWriter, archives: Archives, asker: Asker,
   const scope = at.scope ?? (await newScope(kernel, asker, place.registry, said.scope));
   const entry = at.entry ?? (await kernel.create({ parent_id: scope.id, doc: { name: said.name, type: kind } }, askedBy(asker)));
   const made = await kernel.create({ parent_id: entry.id, doc }, askedBy(asker));
-  // T8: sync the newly published atoms directly instead of resetting the global sweep cursor.
+  // T8: sync the newly published atoms directly so the global sweep cursor stays untouched.
   if (at.entry === null) await syncAtomEdgesOnSave(kernel, asker, entry, { prevDoc: null, prevType: null });
   await syncAtomEdgesOnSave(kernel, asker, made, { prevDoc: null, prevType: null });
   // G21: the version names its archives from now on.

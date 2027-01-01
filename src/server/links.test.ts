@@ -192,6 +192,8 @@ async function setupRig(storeUrl: string, sqliteFile?: string): Promise<Rig> {
     }
   };
 
+  await atom.linkSweeper.drain();
+
   return {
     atom,
     kernel,
@@ -351,12 +353,15 @@ async function runCoreScenario(rig: Rig) {
   const norm = (id: string) => byId.get(id) ?? id;
   return {
     edges: afterRenameRestore.edges
+      .filter(e => byId.has(e.from_id))
       .map(e => `${norm(e.from_id)}|${e.kind}|${e.anchor_key}|${norm(e.to_id)}`)
       .sort(),
     pending: afterRenameRestore.pending
+      .filter(p => byId.has(p.from_id))
       .map(p => `${norm(p.from_id)}|${p.key}`)
       .sort(),
     binLinksCount: afterRenameRestore.binLinks.length,
+    totalEdgeCount: afterRenameRestore.edges.length,
   };
 }
 

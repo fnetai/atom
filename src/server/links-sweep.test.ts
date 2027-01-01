@@ -2,6 +2,7 @@
 // derived partial index `atom_ix_bin_link_from_key`, failedKeys eviction, and `catching_up` tests.
 
 import { describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { SQL } from "bun";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -19,6 +20,7 @@ import { DIRECTORY } from "./directory";
 import { namesOf } from "./gateway/names";
 import { openLinkDaily, runLinkDailySlice } from "./links/daily";
 import { isLinkSweepCatchingUp, openLinkSweeper, runLinkSweepSlice } from "./links/sweep";
+import { syncAtomEdgesOnSave } from "./links/sync";
 import { openLinkWaker, runLinkWakeSlice } from "./links/wake";
 import { loadSeedFresh } from "./seed/upgrade";
 
@@ -602,6 +604,100 @@ describe("GR1–GR3 (d4) link sweep, author backfill, and daily round", () => {
       await rig.cleanup();
     }
   });
+
+  test("T9: randomized sweep matches each note's own fresh save across users, folders, and Unicode names", async () => {
+    const rig = await openRig("sqlite");
+    try {
+      const k = rig.kernel;
+      let seed = 7;
+      const rnd = (n: number) => {
+        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+        return (seed >>> 8) % n;
+      };
+      const askers = [recordAsker({ user: rig.aliceId, how: "session" }), recordAsker({ user: rig.bobId, how: "session" })];
+      const names = ["Plan", "plan", "Plan.md", "İzin", "izin", "Café", "cafe", "To Do", "to-do", "Notes", "a", "B.md", "b"];
+      const dirs: [string, number][] = [
+        [rig.sharedDir, 2],
+        [rig.aliceDir, 0],
+        [rig.bobDir, 1],
+      ];
+      for (let i = 0; i < 12; i++) {
+        const [d, w] = dirs[rnd(dirs.length)]!;
+        const who = w === 2 ? rnd(2) : w;
+        try {
+          const f = (await createAtom(k, askers[who]!, gateway, { parent_id: d, doc: { name: `dir${rnd(6)}`, type: "atom.folder" } })) as any;
+          if (f.id) dirs.push([f.id, w]);
+        } catch {}
+      }
+      const made: { id: string; who: number }[] = [];
+      for (let i = 0; i < 500; i++) {
+        const [d, w] = dirs[rnd(dirs.length)]!;
+        const who = w === 2 ? rnd(2) : w;
+        const t = Array.from({ length: rnd(5) }, () => {
+          const n = names[rnd(names.length)]!;
+          const r = rnd(5);
+          return r === 0 ? `[[dir${rnd(6)}/${n}]]` : r === 1 ? `[[../${n}]]` : `[[${n}]]`;
+        }).join(" ");
+        try {
+          const n = (await createAtom(k, askers[who]!, gateway, {
+            parent_id: d,
+            doc: { name: names[rnd(names.length)]! + (rnd(3) ? "" : ` ${i}`), type: "atom", text: t },
+          })) as any;
+          if (n.id) made.push({ id: n.id, who });
+        } catch {}
+      }
+      const ids = made.map(m => m.id);
+      const forget = () => {
+        const raw = new Database(rig.dbPath!);
+        try {
+          for (const id of ids) {
+            raw.query("delete from atom_edge where from_id = ?1").run(id);
+            raw.query("delete from atom_link_pending where from_id = ?1").run(id);
+          }
+        } finally {
+          raw.close();
+        }
+      };
+      const snapshot = async () => {
+        const e = (await k.edgesFrom(ids, "link")).map(x => `${x.from_id}|${x.anchor_key}|${x.to_id}`);
+        const p = (await k.pendingLinksFrom(ids)).map(x => `${x.from_id}?${x.key}`);
+        return new Set([...e, ...p]);
+      };
+      const sweepAll = async () => {
+        const s = openLinkSweeper(k, silentLog);
+        try {
+          await s.drain();
+        } finally {
+          await s.stop();
+        }
+      };
+
+      forget();
+      await k.markLinkSweepNeeded();
+      await sweepAll();
+      const swept = await snapshot();
+
+      forget();
+      for (const m of made) {
+        const a = (await k.get(m.id))!;
+        await k.transaction(tx => syncAtomEdgesOnSave(tx, askers[m.who]!, a, { prevDoc: null, prevType: null }));
+      }
+      const saved = await snapshot();
+
+      const onlySweep = [...swept].filter(x => !saved.has(x));
+      const onlySave = [...saved].filter(x => !swept.has(x));
+      expect(saved.size).toBeGreaterThan(0);
+      expect(onlySweep.length + onlySave.length).toBe(0);
+
+      await k.markLinkSweepNeeded();
+      await sweepAll();
+      const again = await snapshot();
+      const secondDiff = [...again].filter(x => !saved.has(x)).length + [...saved].filter(x => !again.has(x)).length;
+      expect(secondDiff).toBe(0);
+    } finally {
+      await rig.cleanup();
+    }
+  }, 60_000);
 
   (PG_URL ? test : test.skip)("SQLite and PostgreSQL d4 parity (sweep, backfill, daily round, partial index)", async () => {
     const sq = await openRig("sqlite");
