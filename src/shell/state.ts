@@ -78,7 +78,7 @@ export interface Opened {
 export type PlaceId = "home" | "waiting" | "atoms" | "sites" | "activity" | "vault" | "you" | "settings";
 export type ActivityTab = "runs" | "triggers" | "agents" | "processes";
 export type YouEntryId = "account" | "sessions" | "agents" | "shares";
-export type SettingsEntryId = "updates" | "notifications" | "apps" | "storage" | "advanced";
+export type SettingsEntryId = "updates" | "meaning" | "notifications" | "apps" | "storage" | "advanced";
 
 /** Whether Atom has said who is signed in, since the page was opened (UX5): until then no view is drawn. */
 export const told = signal(false);
@@ -153,6 +153,8 @@ export type ListDetailFocus = boolean | { kind: "agent-title" | "agent-row"; id:
 export const pendingFocusListDetail = signal<ListDetailFocus>(false);
 /** Part 6a: quiet update dot on Settings (administrators only while an update waits). */
 export const updateDot = signal(false);
+/** SM11: true while the signed-in person has an unacknowledged outside-service notice banner. */
+export const meaningNoticePending = signal(false);
 /** AG11: opens the global Stop all agents confirmation sheet (from You › Agents or ⌘K). */
 export const stopAllOpen = signal(false);
 /** SC7: opens "Connect an agent" or "New note" sheet from a ⌘K command over any view. */
@@ -389,6 +391,7 @@ export function forget(): void {
   settingsEntry.value = null;
   pendingFocusListDetail.value = false;
   updateDot.value = false;
+  meaningNoticePending.value = false;
   stopAllOpen.value = false;
   commandSheet.value = null;
   inspecting.value = false;

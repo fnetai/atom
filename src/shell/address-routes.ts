@@ -25,6 +25,7 @@ const YOU_ENTRY_TITLES: Record<YouEntryId, string> = {
 
 const SETTINGS_ENTRY_TITLES: Record<SettingsEntryId, string> = {
   updates: "Updates",
+  meaning: "Search by meaning",
   notifications: "Notifications",
   apps: "Apps",
   storage: "Storage",

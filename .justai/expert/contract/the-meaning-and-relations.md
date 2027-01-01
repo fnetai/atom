@@ -17,8 +17,10 @@ summary: |
   endpoints + MCP `atom_backlinks`/`atom_related`, Info sections (`"Links to"`, `"Linked from"`,
   `"Related"`), pressable note links in the reader (`Create “<Name>”?` confirmation sheet and quiet
   non-shifting bottom status), Format 19 vector storage/`VectorIndex`/`vec-scan`/`embedder`/`passages`,
-  background `VecFiller`/`VecSync`, server `VecRuntime`, `POST /api/v1/ask`, and MCP `ask` are
-  built; Settings screen and `⌘K` meaning remain designed, not built).
+  background `VecFiller`/`VecSync`, server `VecRuntime`, `POST /api/v1/ask`, MCP `ask`, and
+  **Settings › Search by meaning** (with `/api/v1/system/meaning*`, Vault origin-bound API keys,
+  atomic `store['vec_endpoint']`/`store['vec_audit']`, `AVIOOS_MEANING_*`, and the shell-wide
+  one-time outside-service notice banner) are built; `⌘K` meaning remains designed, not built).
   Written in a person's words first, with storage, privacy, fairness,
   and operational mechanics after. Covers what stays unchanged without a model, exact disk, memory,
   and time costs, everyone's exact Settings wording, what leaves the machine, turning it off in
@@ -87,8 +89,13 @@ queries:
 > `embedder`, `passages`, background `VecFiller` / `VecSync`, and server `VecRuntime` lifecycle
 > (lazy native scanner with `vecScanTs` fallback, interactive question path, outage backoff,
 > `needs_consent` fail-closed local Ollama `/api/show` stop with bounded 30 s Settings-open check,
-> `vecDiskBytes`, and clean turn-off), plus `POST /api/v1/ask` and MCP `ask`. The Settings screen
-> (no UI to turn a model on yet) and the `⌘K` "Close in meaning" box remain designed, not built. Rules `SM1`–`SM12` and `GR1`–`GR7` fix the promised
+> `vecDiskBytes`, and clean turn-off), `POST /api/v1/ask`, MCP `ask`, and **Settings › Search by
+> meaning** (`GET /api/v1/system/meaning`, `POST /api/v1/system/meaning/probe`,
+> `POST /api/v1/system/meaning`, `POST /api/v1/system/meaning/notice`, atomic
+> `store['vec_endpoint']` + `store['vec_audit']`, `ST8` exclusion, `key_fingerprint` /
+> `AVIOOS_KEY_REPLACED` safety, origin-bound Vault keys `meaning.embed_key.<nonce>`,
+> `AVIOOS_MEANING_*` start settings, and the shell-wide one-time outside-service notice banner).
+> The `⌘K` "Close in meaning" box remains designed, not built. Rules `SM1`–`SM12` and `GR1`–`GR7` fix the promised
 > behaviour (for both the built parts and the remaining screens). They build on
 > `the-search.md` (`SR1`–`SR17`), `the-files.md` (`FL9`, `FL17`), `the-mcp-server.md` (`MC5`,
 > `MC8`–`MC10`), `the-cloud.md` (`CL1`–`CL16`), `the-store-and-its-upgrades.md` (`ST3`, `ST8`),
@@ -110,7 +117,7 @@ Nothing in Atom requires an embedding model:
 - With no model configured (or with a model enabled and nothing waiting to be embedded), no
   background fill timers run (`DI14`).
 
-## What people see (accepted words; designed, not built)
+## What people see (Settings › Search by meaning built; `⌘K` box designed, not built)
 
 - **Settings line (every signed-in person):**
   - Off: *"Search by meaning is off."*
@@ -172,7 +179,7 @@ Nothing in Atom requires an embedding model:
 
 ---
 
-## Meaning and `ask` rules (`SM1`–`SM12`, storage, filler, server runtime, and `ask` built; `⌘K` and Settings screen designed)
+## Meaning and `ask` rules (`SM1`–`SM12`, storage, filler, runtime, `ask`, and Settings screen built; `⌘K` box designed)
 
 | Rule | In a person's words (and mechanics after) |
 | --- | --- |

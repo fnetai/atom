@@ -283,6 +283,12 @@ in the environment and as an array in the file; yes and no as `yes`/`no` (or `tr
 | `AVIOOS_FLOW_SECONDS` | `flow_seconds` | how long a run of a flow may take, in whole seconds from 1 to 240; at its end the request is `504 flow.timeout` (F10) | `30` |
 | `AVIOOS_RUNS` | `runs` | how many runs that wait Atom keeps at most, those that are over among them, a whole number from 1 to 100000; one address or trigger has a tenth of it; where there are so many and none is over, a first leg that waits is `507 run.too_many` (RN14 in `contract/the-runs-that-wait.md`). It is also what bounds the room the runs take in the store: some 150 KB of a visitor's own for each run of a public address, and what its flow keeps beside (RN17) | `10000` |
 | `AVIOOS_RUN_DAYS` | `run_days` | how many days a run that waits lives at most, a whole number from 1 to 365; at its end it is over, `expired` (RN13) | `30` |
+| `AVIOOS_MEANING_PROTOCOL` | `meaning_protocol` | embedding protocol (`ollama` or `openai`) locking Search by meaning to start settings (`SM11`, `A47`) | none |
+| `AVIOOS_MEANING_URL` | `meaning_url` | embedding endpoint base URL (allows private plain HTTP from start settings only; `SM11`, `A47`) | none |
+| `AVIOOS_MEANING_MODEL` | `meaning_model` | embedding model name for the configured start-setting endpoint (`SM11`, `A47`) | none |
+| `AVIOOS_MEANING_API_KEY_FILE` | `meaning_api_key_file` | owner-only file holding the embedding API key (`CL16`, `SM11`, `A47`; `AVIOOS_MEANING_API_KEY` env stripped on read and refused when `key_in_environment=no`) | none |
+| `AVIOOS_MEANING_ALLOW_REMOTE_HTTPS` | `meaning_allow_remote_https` | explicit opt-in (`yes`/`no`) allowing remote HTTPS embedding endpoints (`SM11`, `A47`) | `no` |
+| `AVIOOS_MEANING_RAM_MB` | `meaning_ram_mb` | optional RAM ceiling override in MB for in-memory vectors (`SM10`, `A47`) | auto |
 | `AVIOOS_KEY` | | the key of the installation, as 64 hex digits; Atom takes it out of its environment once read | the key file |
 | `AVIOOS_RECOVER` | | for a store started outside a profile, lets an administrator who lost its way in back in for this one start: its name, and the stamp Atom says when the name is given alone (`root:<16 hex digits>`); for a profile with a socket, use `avioos recover` instead (A55, OW9) | no |
 | `AVIOOS_KEY_REPLACED` | | the key was replaced on purpose, for this one start of this one store: the first 16 hex digits of the store's fingerprint, or `none`, as the refusal shows them (A45) | no |

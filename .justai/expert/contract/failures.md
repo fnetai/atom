@@ -153,6 +153,10 @@ queries:
   - "update.managed"
   - "update.remote"
   - "update.reinstall"
+  - "meaning.locked"
+  - "meaning.needs_consent"
+  - "meaning.busy"
+  - "meaning.unavailable"
   - "profile.invalid"
   - "profile.exists"
   - "profile.not_found"
@@ -294,6 +298,10 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `update.managed` | asking a managed Atom (such as the container) to update itself: `409` | DI10, DI12 |
 | `update.remote` | asking an Atom reached from elsewhere to update itself through the shell (`POST /api/v1/system/update`): `409` | DI10 |
 | `update.reinstall` | asking an unbundled macOS binary outside `avioos.app` to update or roll back (`POST /api/v1/system/update`, `avioos update`, `avioos rollback`): `409` | DI15 |
+| `meaning.locked` | trying to change Search by meaning while it is set in start settings (`POST /api/v1/system/meaning`): `409` | SM11, A47 |
+| `meaning.needs_consent` | turning on or rebuilding a local Ollama model that now reports `remote_host` or `remote_model` without fresh `A27` confirmation: `409` | SM9, SM11, A27 |
+| `meaning.busy` | starting a Search by meaning configuration change while another is already running (checked before consuming `A27` proof): `409` | SM11 |
+| `meaning.unavailable` | probing or calibrating a chosen embedding endpoint that failed, timed out, redirected, or returned an invalid answer (`about` carries status and kind only, never response bodies): `502` | SM9, SM11 |
 | `approval.wrong_code` | allowing a browser approval (`POST /api/v1/approvals/:id/allow`) with a code that does not match (counted under A15; the fifth wrong code ends the request with `410 approval.ended`): `400` | OW13 |
 | `approval.denied` | polling a browser approval (`POST /api/v1/approvals/:id/poll`) that the person explicitly refused (`Don't Allow`): `403` | OW13 |
 | `approval.ended` | allowing, denying, or polling a browser approval that expired, was already taken/resolved, or ended after five wrong codes: `410` | OW13 |

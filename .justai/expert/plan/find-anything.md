@@ -65,8 +65,8 @@ queries:
 > `needs_consent` fail-closed `/api/show` guard, and question path), `POST /api/v1/ask`, and MCP
 > `ask` (step `f`), the Inspector Info sections (`d6`), and pressable note links in the reader
 > (`d7`) are built (see `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM12` and
-> `GR1`–`GR7`). The Settings screen (no UI to turn a model on yet) and the `⌘K` "Close in meaning"
-> box (step `g`) remain designed, not built.
+> `GR1`–`GR7`). **Settings › Search by meaning** is built. The `⌘K` "Close in meaning" box
+> (step `g`) remains designed, not built.
 > Priority: **English first**, keeping existing `SC9` Turkish `I/ı/İ/i` folding and pluggable
 > embedder/model seams intact so other languages can follow without rework.
 

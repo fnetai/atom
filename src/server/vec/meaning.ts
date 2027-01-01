@@ -163,10 +163,12 @@ function validateModelName(value: unknown): string {
   return trimmed;
 }
 
+const INVALID_API_KEY_CHAR_RE = /[^\x21-\x7e]/;
+
 function validateApiKey(value: unknown): string | null {
   if (value === undefined || value === null || value === "") return null;
-  if (typeof value !== "string" || !value.isWellFormed() || INVALID_CONTROL_RE.test(value)) {
-    throw new AtomError("input.invalid", "api_key: must be a single-line string");
+  if (typeof value !== "string" || !value.isWellFormed() || INVALID_API_KEY_CHAR_RE.test(value)) {
+    throw new AtomError("input.invalid", "api_key: must be printable ASCII without spaces");
   }
   if (Buffer.byteLength(value, "utf8") > MAX_API_KEY_BYTES) {
     throw new AtomError("input.invalid", "api_key: too long");
@@ -788,7 +790,10 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
         if (activeConfig === null || activeStored === null) {
           throw new AtomError("input.invalid", "no model is configured");
         }
-        if (activeConfig.kind === "ollama_local") {
+        if (
+          activeConfig.kind === "ollama_local" ||
+          (activeConfig.endpoint.protocol === "ollama" && !activeStored.leaves_machine && !startSettingLeavesMachine(activeConfig.endpoint.url))
+        ) {
           const show = await checkOllamaModelLocal({
             url: activeConfig.endpoint.url,
             model: activeConfig.endpoint.model,

@@ -392,20 +392,20 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
     await p.evaluate(`document.querySelector(".side-settings").click()`);
     expect(await p.until(`location.pathname === "/settings" && document.querySelector('[data-ld-detail="updates"]')?.textContent?.includes("avioos 0.5.0 is ready") === true`)).toBe(true);
     const settingsEntries = await p.evaluate<string[]>(`[...document.querySelectorAll(".ld-list .ld-entry-title")].map(el => el.textContent.trim())`);
-    expect(settingsEntries).toEqual(["Updates", "Apps", "Storage", "Advanced"]);
+    expect(settingsEntries).toEqual(["Updates", "Search by meaning", "Apps", "Storage", "Advanced"]);
     expect(await p.evaluate<string>(`document.querySelector('[data-ld-detail="updates"] .ld-detail-scope').textContent.trim()`)).toBe("For this avioos");
     expect(await p.evaluate<boolean>(`document.body.innerText.includes("For you")`)).toBe(false);
-    expect(await p.evaluate<string[]>(`[...document.querySelectorAll(".ld-entry-scope")].map(el => el.textContent.trim())`)).toEqual(["For this avioos"]);
+    expect(await p.evaluate<string[]>(`[...document.querySelectorAll(".ld-entry-scope")].map(el => el.textContent.trim())`)).toEqual(["For this avioos", "For this avioos"]);
 
     // Direct navigation to `/settings/notifications` on unsupported Linux replaces URL & title cleanly to `/settings/updates`.
     await p.go(`${origin}/settings/notifications`);
     expect(await p.until(`location.pathname === "/settings/updates" && document.title === "Updates \u2013 Settings \u2013 avioos" && document.querySelector('[data-ld-detail="updates"]') !== null`)).toBe(true);
 
     const settingsLeftEdges: number[] = [];
-    for (const id of ["updates", "apps", "storage", "advanced"] as const) {
+    for (const id of ["updates", "meaning", "apps", "storage", "advanced"] as const) {
       await p.evaluate(`document.querySelector('.ld-entry[data-entry-id="${id}"]').click()`);
       expect(await p.until(`document.querySelector('[data-ld-detail="${id}"]') !== null`)).toBe(true);
-      if (id !== "updates") {
+      if (id !== "updates" && id !== "meaning") {
         expect(await p.evaluate<boolean>(`document.querySelector('[data-ld-detail="${id}"] .ld-detail-scope') === null`)).toBe(true);
       }
       expect(await untilLaidOut(p, ".ld-detail-inner", { frames: 2 })).toBe(true);

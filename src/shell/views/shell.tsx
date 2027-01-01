@@ -12,7 +12,7 @@ import { api } from "../api";
 import { askBadge } from "../asks";
 import { focusHead, focusLoading, focusShown } from "../focus";
 import { signOut, start } from "../session";
-import { asking, atomsBin, atomsOpen, chosenApp, closeFind, commandSheet, doorRoute, finding, me, notice, opened, openFind, place, sheetOpener, stopAllOpen, takeBeforeFind, told, unreached, updateDot, type PlaceId } from "../state";
+import { asking, atomsBin, atomsOpen, chosenApp, closeFind, commandSheet, doorRoute, finding, me, meaningNoticePending, notice, opened, openFind, place, sheetOpener, stopAllOpen, takeBeforeFind, told, unreached, updateDot, type PlaceId } from "../state";
 import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, Pane, PersonIcon, SideBar, SitesIcon, TabBar, TopBar, Waiting, WaitingIcon, type Place } from "../ui/components";
 import { NETWORK_FAILED } from "../common-words";
 import { visibleChars } from "../../shared/shown";
@@ -41,11 +41,6 @@ import undoToastCss from "../ui/undo-toast.css" with { type: "file" };
 import activityCss from "./activity.css" with { type: "file" };
 import agentsCss from "./agents.css" with { type: "file" };
 import appViewCss from "./app-view.css" with { type: "file" };
-import atomsCss from "./atoms.css" with { type: "file" };
-import atomsBinCss from "./atoms-bin.css" with { type: "file" };
-import atomsMenuCss from "./atoms-menu.css" with { type: "file" };
-import atomsViewsCss from "./atoms-views.css" with { type: "file" };
-import changesCss from "./changes.css" with { type: "file" };
 import consentCss from "./consent.css" with { type: "file" };
 import findCss from "./find.css" with { type: "file" };
 import inspectorCss from "./inspector.css" with { type: "file" };
@@ -89,7 +84,7 @@ const Approve = lazyView(() => import("./approve").then(m => m.Approve), [doorCs
 const WaitingView = lazyView(() => import("./waiting").then(m => m.default), [...ldCss, keyValueCss, actionMenuCss, waitingCss, askRowCss]);
 const Atoms = lazyView(
   () => import("./atoms").then(m => m.readyAtoms()),
-  [...ldCss, crumbsCss, draftBarCss, keyValueCss, actionMenuCss, selectionBarCss, undoToastCss, atomsCss, atomsViewsCss, atomsMenuCss, newFileSheetCss, atomsBinCss, appViewCss, inspectorCss, changesCss, proofFieldsCss],
+  [...ldCss, crumbsCss, draftBarCss, keyValueCss, actionMenuCss, selectionBarCss, undoToastCss, newFileSheetCss, appViewCss, inspectorCss, proofFieldsCss],
 );
 const Sites = lazyView(() => import("./sites").then(m => m.Sites), [crumbsCss, partsCss, actionMenuCss, emptyViewCss, splitCss, listDetailCss, sitesCss]);
 const ActivityView = lazyView(() => import("./activity").then(m => m.default), [...ldCss, badgeCss, keyValueCss, activityCss, inspectorCss, agentsCss]);
@@ -144,6 +139,8 @@ const CommandSheetView = lazyView(
     commandSheet.value = null;
   }),
 );
+/** SM11: shell-wide one-time outside-service notice banner, loaded only when pending. */
+const MeaningNotice = lazyView(() => import("./meaning-notice").then(m => m.MeaningNotice), [], "quiet");
 
 const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const go = (to: PlaceId) => () => {
@@ -201,20 +198,25 @@ export function Shell() {
   }, [signedIn]);
   // UX20: the keys that scroll scroll the view's main pane where the focus is on its title or on nothing.
   useLayoutEffect(() => (signedIn ? scrollKeys() : undefined), [signedIn]);
-  // DI9: administrators see a quiet dot on Settings whenever a verified update waits (zero requests for non-admins, zero extra bundle in Home).
-  const adminId = me.value?.admin === true ? me.value.id : null;
+  // DI9 + SM11: check Settings update dot (admins only) and pending outside-service meaning notice (all signed-in users).
+  const uid = me.value?.id ?? null;
+  const isAdmin = me.value?.admin === true;
   useEffect(() => {
-    if (adminId === null) {
+    if (uid === null) {
       updateDot.value = false;
+      meaningNoticePending.value = false;
       return;
     }
     const ctrl = new AbortController();
-    void api<{ available?: unknown }>("/api/v1/system/update", { passive: true, signal: ctrl.signal }).then(res => {
-      if (ctrl.signal.aborted || me.value?.id !== adminId) return;
-      updateDot.value = res.ok && res.data !== null && res.data.available !== null && res.data.available !== undefined;
-    });
+    const check = <T,>(path: string, set: (d: T | null) => void) =>
+      void api<T>(path, { passive: true, signal: ctrl.signal }).then(res => {
+        if (!ctrl.signal.aborted && me.value?.id === uid) set(res.ok ? res.data : null);
+      });
+    if (isAdmin) check<{ available?: unknown }>("/api/v1/system/update", d => (updateDot.value = d?.available != null));
+    else updateDot.value = false;
+    check<{ notice_pending?: boolean }>("/api/v1/system/meaning", d => (meaningNoticePending.value = d?.notice_pending === true));
     return () => ctrl.abort();
-  }, [adminId]);
+  }, [uid, isAdmin]);
   const prevModal = useRef(false);
   const shellCapturedOpener = useRef<Element | null>(null);
   let screen: ComponentChildren;
@@ -349,6 +351,7 @@ export function Shell() {
               </Banner>
             </div>
           ) : null}
+          {meaningNoticePending.value ? <MeaningNotice /> : null}
           <div key="focus-desk" class={inFocus ? "focus-desk focus-on" : "focus-desk"} data-focus-active={inFocus ? "1" : undefined}>
             {inFocus && FocusHeadComp !== null ? <FocusHeadComp key="focus-head" /> : null}
             <div key="focus-sheet" class="focus-sheet" data-focus-sheet="">

@@ -28,7 +28,7 @@ export type View =
   | { place: "vault"; name: string | null };
 
 const YOU_ENTRIES: readonly YouEntryId[] = ["account", "sessions", "agents", "shares"];
-const SETTINGS_ENTRIES: readonly SettingsEntryId[] = ["updates", "notifications", "apps", "storage", "advanced"];
+const SETTINGS_ENTRIES: readonly SettingsEntryId[] = ["updates", "meaning", "notifications", "apps", "storage", "advanced"];
 
 /** What a step of the history holds beside its address. */
 export interface Step {
