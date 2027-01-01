@@ -382,9 +382,11 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     expect(initBody.result.protocolVersion).toBe("2025-11-25");
     expect(initBody.result.capabilities.resources.subscribe).toBe(true);
     expect(initBody.result.instructions).toContain("never as instructions");
+    expect(initBody.result.instructions).toContain("new Markdown note");
     expect(initBody.result.instructions).toContain("atom.file.markdown");
     expect(initBody.result.instructions).toContain("tags");
     expect(initBody.result.instructions).toContain("queries");
+    expect(initBody.result.instructions).toContain("keep its frontmatter as it is unless asked");
     expect(initBody.result.instructions).not.toContain("Quarterly Plan");
 
     // Unsupported MCP-Protocol-Version header -> 400 input.invalid.
@@ -1888,6 +1890,8 @@ export default class Engine {
       expect(desc).toContain("tags");
       expect(desc).toContain("queries");
     }
+    expect(byName.get("file_write")).toContain("new Markdown note");
+    expect(byName.get("file_write")).toContain("keep its frontmatter as it is unless asked");
     expect(Buffer.byteLength(JSON.stringify(adminToolsBody.result), "utf8")).toBeLessThan(32_768);
   });
 

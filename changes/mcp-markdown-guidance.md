@@ -1,1 +1,1 @@
-- Guide MCP agents in server instructions and write tool descriptions to include YAML frontmatter `tags` (reusing existing folder tags) and `queries` when writing Markdown notes.
+- Guide MCP agents in server instructions and write tool descriptions to include YAML frontmatter `tags` (reusing existing folder tags) and `queries` on new Markdown notes while leaving existing frontmatter untouched unless asked.
