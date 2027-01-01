@@ -342,7 +342,18 @@ export function forgetActivity(): void {
 
 onSignOutClean(forgetActivity);
 
-function errorCodeOf(res: { status: number; data: unknown }): string | undefined {
+/** Returns the current Activity session epoch so lazy action modules guard against sign-out races. */
+export function activityEpoch(): number {
+  return sessionEpoch;
+}
+
+/** Records a local mutation to `runsList` (and optionally bumps detail generation to guard stale refreshes). */
+export function noteRunMutation(bumpDetail = false): void {
+  runsMutGen++;
+  if (bumpDetail) runDetailGen++;
+}
+
+export function activityErrorCode(res: { status: number; data: unknown }): string | undefined {
   if (res.status === 0) return "network.failed";
   const data = res.data as { error?: unknown } | null;
   return typeof data?.error === "string" ? data.error : undefined;
@@ -371,7 +382,7 @@ export async function loadRuns(filter: RunsFilter = runsFilter.value): Promise<v
     return;
   }
   if (!res.ok || res.data === null) {
-    runsError.value = said(errorCodeOf(res));
+    runsError.value = said(activityErrorCode(res));
     return;
   }
   const canProc = res.data.can_see_processes === true;
@@ -413,7 +424,7 @@ export async function loadMoreRuns(): Promise<string | null> {
     remoteSignOut();
     return null;
   }
-  if (!res.ok || res.data === null) return said(errorCodeOf(res));
+  if (!res.ok || res.data === null) return said(activityErrorCode(res));
   runsMutGen++;
   const prev = runsList.value ?? [];
   const seen = new Set(prev.map(r => r.run.id));
@@ -457,7 +468,7 @@ export async function loadRunDetail(id: string, allowAutoSelect = false): Promis
     // Keep already-shown detail (and any open Cancel sheet) intact if a background revalidation fails transiently.
     if (activeRun.value?.run.id !== id) {
       activeRun.value = null;
-      activeRunError.value = said(errorCodeOf(res));
+      activeRunError.value = said(activityErrorCode(res));
     }
     return;
   }
@@ -484,7 +495,7 @@ export async function loadTriggers(): Promise<void> {
     return;
   }
   if (!res.ok || res.data === null) {
-    triggersError.value = said(errorCodeOf(res));
+    triggersError.value = said(activityErrorCode(res));
     return;
   }
   setCanProcesses(res.data.can_see_processes === true);
@@ -506,7 +517,7 @@ export async function loadMoreTriggers(): Promise<string | null> {
     remoteSignOut();
     return null;
   }
-  if (!res.ok || res.data === null) return said(errorCodeOf(res));
+  if (!res.ok || res.data === null) return said(activityErrorCode(res));
   triggersMutGen++;
   const prev = triggersList.value ?? [];
   const seen = new Set(prev.map(t => t.trigger.id));
@@ -549,7 +560,7 @@ export async function loadTriggerDetail(id: string, allowAutoSelect = false): Pr
     // Keep already-shown trigger detail intact if a background revalidation fails transiently.
     if (activeTrigger.value?.trigger.id !== id) {
       activeTrigger.value = null;
-      activeTriggerError.value = said(errorCodeOf(res));
+      activeTriggerError.value = said(activityErrorCode(res));
     }
     return;
   }
@@ -585,7 +596,7 @@ export async function loadProcesses(): Promise<void> {
     return;
   }
   if (!res.ok || res.data === null) {
-    processesError.value = said(errorCodeOf(res));
+    processesError.value = said(activityErrorCode(res));
     return;
   }
   canSeeProcesses.value = true;
@@ -620,7 +631,7 @@ export async function loadActivityAgents(): Promise<void> {
     return;
   }
   if (!res.ok || res.data === null) {
-    activityAgentsError.value = said(errorCodeOf(res));
+    activityAgentsError.value = said(activityErrorCode(res));
     return;
   }
   canSeeAgents.value = true;
@@ -667,7 +678,7 @@ export async function loadActivityAgentDetail(id: string, allowAutoSelect = fals
   if (!res.ok || res.data === null) {
     if (activeAgentActivity.value?.agent.id !== id) {
       activeAgentActivity.value = null;
-      activeAgentActivityError.value = said(errorCodeOf(res));
+      activeAgentActivityError.value = said(activityErrorCode(res));
     }
     return;
   }
@@ -693,7 +704,7 @@ export async function loadMoreActivityAgentChanges(id: string): Promise<string |
     remoteSignOut();
     return null;
   }
-  if (!res.ok || res.data === null) return said(errorCodeOf(res));
+  if (!res.ok || res.data === null) return said(activityErrorCode(res));
   const current = activeAgentActivity.value;
   if (current === null || current.agent.id !== id) return null;
   const seen = new Set(current.changes.map(c => c.id));
@@ -704,84 +715,6 @@ export async function loadMoreActivityAgentChanges(id: string): Promise<string |
     changes_next: res.data.changes_next,
   };
   return null;
-}
-
-/** AC10: updates the run state immediately from a `200` cancel response before unmounting the sheet (MK9). */
-export function applyCancelledLocal(id: string, over: string): void {
-  runsMutGen++;
-  runDetailGen++;
-  if (activeRun.value?.run.id === id) {
-    const prev = activeRun.value;
-    activeRun.value = {
-      ...prev,
-      state: "cancelled",
-      over,
-      updated: over,
-      until: undefined,
-      waits: undefined,
-      can_cancel: false,
-      waiting_for_you: false,
-    };
-  }
-  if (runsList.value !== null) {
-    const filter = runsFilter.value;
-    const next = runsList.value
-      .map(item =>
-        item.run.id === id
-          ? { ...item, state: "cancelled", over, updated: over, until: undefined, can_cancel: false }
-          : item,
-      )
-      .filter(item => (filter === "active" ? isRunActive(item.state) : filter === "problems" ? item.run.id !== id : true));
-    runsList.value = next;
-  }
-}
-
-/** AC10: clears `can_cancel` immediately on `409 run.over` before the refresh completes. */
-export function markRunEndedLocal(id: string): void {
-  if (activeRun.value?.run.id === id && activeRun.value.can_cancel) {
-    activeRun.value = { ...activeRun.value, can_cancel: false };
-  }
-}
-
-/** AC10: removes a vanished run from `runsList` immediately on `404` cancel before stepping up. */
-export function removeRunLocal(id: string): void {
-  runsMutGen++;
-  if (runsList.value !== null) {
-    runsList.value = runsList.value.filter(item => item.run.id !== id);
-  }
-}
-
-export type CancelOutcome =
-  | { kind: "cancelled"; over: string }
-  | { kind: "already_over" }
-  | { kind: "forbidden" }
-  | { kind: "gone" }
-  | { kind: "signed_out" }
-  | { kind: "stale" }
-  | { kind: "failed"; text: string; retryable: boolean };
-
-/** AC3, AC10: cooperative cancellation via `POST /api/v1/runs/<id>/cancel` with `{}` body. */
-export async function cancelRunRequest(id: string): Promise<CancelOutcome> {
-  const who = me.value?.id;
-  if (!who) return { kind: "stale" };
-  const epoch = sessionEpoch;
-  const res = await api<{ run?: { id: string }; state?: string; over?: string; error?: string }>(
-    `/api/v1/runs/${encodeURIComponent(id)}/cancel`,
-    { method: "POST", body: {} },
-  );
-  if (epoch !== sessionEpoch || me.value?.id !== who) return { kind: "stale" };
-  if (res.status === 401) {
-    remoteSignOut();
-    return { kind: "signed_out" };
-  }
-  if (res.ok && res.data !== null) {
-    return { kind: "cancelled", over: res.data.over ?? new Date().toISOString() };
-  }
-  const code = errorCodeOf(res);
-  if (res.status === 409 && code === "run.over") return { kind: "already_over" };
-  if (res.status === 403) return { kind: "forbidden" };
-  if (res.status === 404) return { kind: "gone" };
-  return { kind: "failed", text: said(code), retryable: res.status === 0 || res.status >= 500 || res.status === 429 };
 }
 
 export type TriggerPauseOutcome =
@@ -816,7 +749,7 @@ export async function setTriggerPaused(id: string, nextOff: boolean): Promise<Tr
       Array.isArray(got.data.doc) ||
       typeof got.data.revision !== "number"
     ) {
-      return { kind: "failed", text: said(errorCodeOf(got)) };
+      return { kind: "failed", text: said(activityErrorCode(got)) };
     }
     const nextDoc: Record<string, unknown> = { ...got.data.doc, off: nextOff };
     const saved = await api(`/api/v1/atoms/${encodeURIComponent(id)}`, {
@@ -833,7 +766,7 @@ export async function setTriggerPaused(id: string, nextOff: boolean): Promise<Tr
     if (saved.status === 403) return { kind: "forbidden" };
     if (saved.status === 412 && attempt === 0) continue;
     if (!saved.ok) {
-      return { kind: "failed", text: said(errorCodeOf(saved)) };
+      return { kind: "failed", text: said(activityErrorCode(saved)) };
     }
     triggersMutGen++;
     triggerDetailGen++;
@@ -892,7 +825,7 @@ export async function removeTriggerRequest(id: string): Promise<RemoveTriggerOut
     if (res.ok) return { kind: "removed" };
     if (res.status === 403) return { kind: "forbidden" };
     if (res.status === 404) return { kind: "gone" };
-    return { kind: "failed", text: said(errorCodeOf(res)), retryable: res.status === 0 || res.status >= 500 || res.status === 429 };
+    return { kind: "failed", text: said(activityErrorCode(res)), retryable: res.status === 0 || res.status >= 500 || res.status === 429 };
   } finally {
     deletingTriggerIds.delete(id);
   }

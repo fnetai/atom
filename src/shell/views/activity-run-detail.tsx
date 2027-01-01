@@ -4,12 +4,14 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { escapeWireJson, nameOrUntitled } from "../../shared/shown";
 import {
-  activeRun,
   applyCancelledLocal,
   cancelRunRequest,
   markRunEndedLocal,
-  refreshVisibleActivityPassive,
   removeRunLocal,
+} from "../activity-cancel";
+import {
+  activeRun,
+  refreshVisibleActivityPassive,
   setOnRunEndedLive,
   type ActivityPayloadPreview,
   type ActivityRunInput,
