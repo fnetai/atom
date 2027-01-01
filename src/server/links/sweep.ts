@@ -10,6 +10,7 @@ import {
   type EdgeKind,
   type EdgeRow,
 } from "../../kernel/edges";
+import { isTransientStoreError } from "../../kernel/failures";
 import { fold } from "../../kernel/fold";
 import type { Kernel, KernelReader, Place } from "../../kernel/kernel";
 import { extractLinks, type ParsedLink } from "../../kernel/links";
@@ -23,14 +24,13 @@ import {
   canWriteLinksForAtom,
   EDGE_CAP_PER_KIND,
   isEligiblePlace,
-  isTransientConnectionError,
   loadEligibility,
   loadLiveAuthors,
   type LinkBudget,
 } from "./shared";
 
 const BUSY_WAIT_MS = 50;
-const CONN_RETRY_MAX_MS = 5_000;
+const ILLNESS_RETRY_MAX_MS = 5 * 60 * 1000;
 
 export interface LinkSweepSliceResult {
   examined: number;
@@ -68,7 +68,13 @@ export async function runLinkSweepSlice(
     maxLinks?: number;
     parserFingerprint?: string;
     onlyId?: Id;
-    onBatch?: (info: { ids: readonly Id[]; hasMore: boolean; sweepingMark: string }) => void;
+    onBatch?: (info: {
+      ids: readonly Id[];
+      hasMore: boolean;
+      sweepingMark: string;
+      prevParser: string | null;
+      prevCursor: string;
+    }) => void;
     now?: () => number;
     tryNow?: boolean;
   } = {},
@@ -113,7 +119,7 @@ export async function runLinkSweepSlice(
       }
       hasMore = rawRows.length > batchIds.length;
       nextCursor = hasMore ? batchIds[batchIds.length - 1]! : "";
-      opts.onBatch?.({ ids: batchIds, hasMore, sweepingMark });
+      opts.onBatch?.({ ids: batchIds, hasMore, sweepingMark, prevParser: state.parser, prevCursor: state.cursor });
     }
 
     const atoms = await tx.getMany(batchIds);
@@ -261,10 +267,11 @@ export async function runLinkSweepSlice(
           desiredEdges.set(link.key, kept);
         }
       }
-      // T2: where the author exists (`text_by` not `""` and not `null`), record every unresolved key
-      // in the note's own text as waiting so disabled/expired/unauthorized authors link later on wake/daily round.
+      // T2: where the author exists (`text_by` not `""` and not `null`, and not a deleted user), record every
+      // unresolved key in the note's own text as waiting so disabled/expired/unauthorized authors link later on wake/daily round.
       const queueUnresolvedAsPending = () => {
         if (n.effectiveBy === null || n.effectiveBy === "" || n.parsed === null) return;
+        if (!authorInfo?.existingUsers.has(n.effectiveBy)) return;
         for (const link of n.parsed) {
           if (desiredEdges.size >= EDGE_CAP_PER_KIND) break;
           if (!desiredEdges.has(link.key)) desiredPending.add(link.key);
@@ -490,12 +497,30 @@ export function openLinkSweeper(
   const fingerprint = opts.parserFingerprint ?? LINK_PARSER_FINGERPRINT;
   const run = async (): Promise<void> => {
     running = true;
-    let connBackoffMs = BUSY_WAIT_MS;
+    let illnessBackoffMs = BUSY_WAIT_MS;
+    let illnessLogged = false;
+    const logIllness = (msg: string, err: unknown) => {
+      if (!illnessLogged) {
+        illnessLogged = true;
+        log.error(msg, err);
+      }
+    };
+    const waitIllness = async () => {
+      again = true;
+      await pause(illnessBackoffMs);
+      illnessBackoffMs = Math.min(ILLNESS_RETRY_MAX_MS, illnessBackoffMs * 2);
+    };
     try {
       await pause(0);
       while (!stopped) {
         again = false;
-        let batchInfo: { ids: readonly Id[]; hasMore: boolean; sweepingMark: string } | null = null;
+        let batchInfo: {
+          ids: readonly Id[];
+          hasMore: boolean;
+          sweepingMark: string;
+          prevParser: string | null;
+          prevCursor: string;
+        } | null = null;
         let res: LinkSweepSliceResult | null = null;
         try {
           res = await runLinkSweepSlice(kernel, {
@@ -508,7 +533,8 @@ export function openLinkSweeper(
             },
             now: opts.now,
           });
-          connBackoffMs = BUSY_WAIT_MS;
+          illnessBackoffMs = BUSY_WAIT_MS;
+          illnessLogged = false;
         } catch (error) {
           if (error instanceof AtomError && error.code === "store.closed") break;
           if (error instanceof AtomError && error.code === "store.busy") {
@@ -516,19 +542,29 @@ export function openLinkSweeper(
             await pause(BUSY_WAIT_MS);
             continue;
           }
-          if (isTransientConnectionError(error)) {
-            again = true;
-            await pause(connBackoffMs);
-            connBackoffMs = Math.min(CONN_RETRY_MAX_MS, connBackoffMs * 2);
+          if (isTransientStoreError(error)) {
+            logIllness("link sweep waiting for store", error);
+            await waitIllness();
             continue;
           }
-          const info = batchInfo as { ids: readonly Id[]; hasMore: boolean; sweepingMark: string } | null;
+          const info = batchInfo as {
+            ids: readonly Id[];
+            hasMore: boolean;
+            sweepingMark: string;
+            prevParser: string | null;
+            prevCursor: string;
+          } | null;
           if (info === null || info.ids.length === 0) {
-            log.error("link sweep slice failed", error);
-            break;
+            logIllness("link sweep slice failed", error);
+            await waitIllness();
+            continue;
           }
-          // T1: isolate the failing atom by retrying one atom at a time, log only its ID, and step past it.
-          let retryableAbort = false;
+          // T1/T6/T7: isolate one atom at a time, skipping ONLY if another atom in the slice passed
+          // (or, for a 1-atom slice, if the CAS cursor write itself succeeds right after it).
+          let passed = 0;
+          let storeIll = false;
+          let storeErr: unknown = error;
+          const failedIds: Id[] = [];
           for (const id of info.ids) {
             if (stopped) return;
             try {
@@ -540,37 +576,47 @@ export function openLinkSweeper(
                 onlyId: id,
                 now: opts.now,
               });
+              passed++;
             } catch (singleErr) {
               if (singleErr instanceof AtomError && singleErr.code === "store.closed") return;
-              if (singleErr instanceof AtomError && singleErr.code === "store.busy" || isTransientConnectionError(singleErr)) {
-                retryableAbort = true;
-                again = true;
-                await pause(connBackoffMs);
-                connBackoffMs = Math.min(CONN_RETRY_MAX_MS, connBackoffMs * 2);
+              if (isTransientStoreError(singleErr)) {
+                storeIll = true;
+                storeErr = singleErr;
                 break;
               }
-              log.error("link sweep skipped atom", { id });
+              failedIds.push(id);
             }
           }
-          if (retryableAbort) continue;
+          if (storeIll || (info.ids.length > 1 && passed === 0)) {
+            logIllness("link sweep waiting for store", storeErr);
+            await waitIllness();
+            continue;
+          }
           const lastId = info.ids[info.ids.length - 1]!;
+          let casAdvanced = false;
           try {
-            if (info.hasMore) {
-              await kernel.setLinkSweepState({ parser: info.sweepingMark, cursor: lastId });
-            } else {
-              await kernel.setLinkSweepState({ parser: fingerprint, cursor: "" });
-            }
+            // Compare-and-set cursor only when parser and cursor still match what this batch read.
+            casAdvanced = await kernel.transaction(async tx => {
+              const cur = await tx.linkSweepState();
+              if (cur.parser !== info.prevParser || cur.cursor !== info.prevCursor) return false;
+              if (info.hasMore) {
+                await tx.setLinkSweepState({ parser: info.sweepingMark, cursor: lastId });
+              } else {
+                await tx.setLinkSweepState({ parser: fingerprint, cursor: "" });
+              }
+              return true;
+            });
           } catch (cursorErr) {
             if (cursorErr instanceof AtomError && cursorErr.code === "store.closed") break;
-            if (isTransientConnectionError(cursorErr)) {
-              again = true;
-              await pause(connBackoffMs);
-              connBackoffMs = Math.min(CONN_RETRY_MAX_MS, connBackoffMs * 2);
-              continue;
-            }
-            log.error("link sweep cursor advance failed", cursorErr);
-            break;
+            logIllness("link sweep waiting for store", cursorErr);
+            await waitIllness();
+            continue;
           }
+          if (casAdvanced) {
+            for (const id of failedIds) log.error("link sweep skipped atom", { id });
+          }
+          illnessBackoffMs = BUSY_WAIT_MS;
+          illnessLogged = false;
           if (!info.hasMore && !again) break;
           await pause(0);
           continue;

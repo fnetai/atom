@@ -15,16 +15,17 @@ import {
   WAKE_TEXT_BYTES_MAX,
   type EdgeKind,
 } from "../../kernel/edges";
+import { isTransientStoreError } from "../../kernel/failures";
 import type { Kernel } from "../../kernel/kernel";
 import { extractLinks, type ParsedLink } from "../../kernel/links";
 import type { Log } from "../serve";
 import { resolveNameLinksBatch, type NameLinkEntry } from "./resolve-names";
 import { resolvePathLinks } from "./resolve-paths";
-import { canWriteLinksForAtom, EDGE_CAP_PER_KIND, isEligiblePlace, isTransientConnectionError, loadEligibility, loadLiveAuthors, type LinkBudget } from "./shared";
+import { canWriteLinksForAtom, EDGE_CAP_PER_KIND, isEligiblePlace, loadEligibility, loadLiveAuthors, type LinkBudget } from "./shared";
 import type { LinkWaker } from "./wake";
 
 const BUSY_WAIT_MS = 50;
-const CONN_RETRY_MAX_MS = 5_000;
+const ILLNESS_RETRY_MAX_MS = 5 * 60 * 1000;
 
 function isPathLikeKey(key: string): boolean {
   return key.includes("/") || key === "." || key === "..";
@@ -66,6 +67,8 @@ export async function runLinkDailySlice(
     onlyRow?: { from_id: Id; key: string; doc_bytes: number };
     onSelected?: (info: {
       rows: readonly { from_id: Id; key: string; doc_bytes: number }[];
+      prevCursorFrom: string;
+      prevCursorKey: string;
       nextCursor: string;
       done: boolean;
       startedRound: boolean;
@@ -198,6 +201,8 @@ export async function runLinkDailySlice(
       done = !stoppedEarly && rawPage.length < keyBatchLimit;
       opts.onSelected?.({
         rows: [...selectedNames, ...selectedPaths],
+        prevCursorFrom: cursorFrom,
+        prevCursorKey: cursorKey,
         nextCursor: done ? "" : encodeDailyCursor(lastFrom, lastKey),
         done,
         startedRound,
@@ -439,7 +444,14 @@ export function openLinkDaily(
   const run = async (): Promise<void> => {
     running = true;
     let clearedThisCall = false;
-    let connBackoffMs = BUSY_WAIT_MS;
+    let illnessBackoffMs = BUSY_WAIT_MS;
+    let illnessLogged = false;
+    const logIllness = (msg: string, err: unknown) => {
+      if (!illnessLogged) {
+        illnessLogged = true;
+        log.error(msg, err);
+      }
+    };
     const restPause = (ms: number): Promise<void> =>
       new Promise<void>(resolve => {
         if (stopped) return resolve();
@@ -455,10 +467,16 @@ export function openLinkDaily(
         }, ms);
         timer.unref();
       });
+    const waitIllness = async () => {
+      await restPause(illnessBackoffMs);
+      illnessBackoffMs = Math.min(ILLNESS_RETRY_MAX_MS, illnessBackoffMs * 2);
+    };
     try {
       while (!stopped) {
         let selectedInfo: {
           rows: readonly { from_id: Id; key: string; doc_bytes: number }[];
+          prevCursorFrom: string;
+          prevCursorKey: string;
           nextCursor: string;
           done: boolean;
           startedRound: boolean;
@@ -476,31 +494,38 @@ export function openLinkDaily(
             },
             now,
           });
-          connBackoffMs = BUSY_WAIT_MS;
+          illnessBackoffMs = BUSY_WAIT_MS;
+          illnessLogged = false;
         } catch (error) {
           if (error instanceof AtomError && error.code === "store.closed") break;
           if (error instanceof AtomError && error.code === "store.busy") {
             await restPause(BUSY_WAIT_MS);
             continue;
           }
-          if (isTransientConnectionError(error)) {
-            await restPause(connBackoffMs);
-            connBackoffMs = Math.min(CONN_RETRY_MAX_MS, connBackoffMs * 2);
+          if (isTransientStoreError(error)) {
+            logIllness("link daily waiting for store", error);
+            await waitIllness();
             continue;
           }
           const info = selectedInfo as {
             rows: readonly { from_id: Id; key: string; doc_bytes: number }[];
+            prevCursorFrom: string;
+            prevCursorKey: string;
             nextCursor: string;
             done: boolean;
             startedRound: boolean;
           } | null;
           if (info === null || info.rows.length === 0) {
-            log.error("link daily round failed", error);
-            armTimer(intervalMs);
-            break;
+            logIllness("link daily round failed", error);
+            await waitIllness();
+            continue;
           }
-          // T1: isolate failing row one at a time, log only `from_id` (never key/target per GR1), and step past it.
-          let retryableAbort = false;
+          // T1/T6/T7: isolate one row at a time, skipping ONLY if another row in the slice passed
+          // (or, for a 1-row slice, if the CAS cursor write itself succeeds right after it).
+          let passed = 0;
+          let storeIll = false;
+          let storeErr: unknown = error;
+          const failedRows: { from_id: Id; key: string; doc_bytes: number }[] = [];
           for (const row of info.rows) {
             if (stopped) return;
             try {
@@ -513,32 +538,51 @@ export function openLinkDaily(
                 onlyRow: row,
                 now,
               });
+              passed++;
             } catch (singleErr) {
               if (singleErr instanceof AtomError && singleErr.code === "store.closed") return;
-              if (singleErr instanceof AtomError && singleErr.code === "store.busy" || isTransientConnectionError(singleErr)) {
-                retryableAbort = true;
-                await restPause(connBackoffMs);
-                connBackoffMs = Math.min(CONN_RETRY_MAX_MS, connBackoffMs * 2);
+              if (isTransientStoreError(singleErr)) {
+                storeIll = true;
+                storeErr = singleErr;
                 break;
               }
-              log.error("link daily skipped row", { from_id: row.from_id });
+              failedRows.push(row);
             }
           }
-          if (retryableAbort) continue;
+          if (storeIll || (info.rows.length > 1 && passed === 0)) {
+            logIllness("link daily waiting for store", storeErr);
+            await waitIllness();
+            continue;
+          }
+          let casAdvanced = false;
           try {
-            await kernel.setLinkSweepState({
-              dailyCursor: info.nextCursor,
-              ...(info.startedRound ? { dailyAt: now() } : {}),
+            // Compare-and-set daily cursor only if it still matches what this slice read.
+            casAdvanced = await kernel.transaction(async tx => {
+              const cur = await tx.linkSweepState();
+              if (cur.dailyCursorFrom !== info.prevCursorFrom || cur.dailyCursorKey !== info.prevCursorKey) {
+                return false;
+              }
+              await tx.setLinkSweepState({
+                dailyCursor: info.nextCursor,
+                ...(info.startedRound ? { dailyAt: now() } : {}),
+              });
+              return true;
             });
           } catch (cursorErr) {
             if (cursorErr instanceof AtomError && cursorErr.code === "store.closed") break;
-            if (isTransientConnectionError(cursorErr)) {
-              await restPause(connBackoffMs);
-              connBackoffMs = Math.min(CONN_RETRY_MAX_MS, connBackoffMs * 2);
-              continue;
-            }
-            log.error("link daily cursor advance failed", cursorErr);
-            break;
+            logIllness("link daily waiting for store", cursorErr);
+            await waitIllness();
+            continue;
+          }
+          if (casAdvanced) {
+            for (const row of failedRows) log.error("link daily skipped row", { from_id: row.from_id });
+          }
+          illnessBackoffMs = BUSY_WAIT_MS;
+          illnessLogged = false;
+          if (!clearedThisCall && info.startedRound) {
+            clearedThisCall = true;
+            linkWaker.clearFailedKeys();
+            linkWaker.kick();
           }
           if (info.done) {
             let hasMore = false;
