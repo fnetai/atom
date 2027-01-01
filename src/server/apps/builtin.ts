@@ -293,6 +293,7 @@ export async function syncBuiltinApps(
       // Pass 0 (FL14, #297): before Pass 1 retires `@avioos/{text,json,yaml,markdown}`, inherit any
       // earlier administrator disable or grant narrowing onto `@avioos/editor` (never widening an
       // earlier restriction) and migrate users' `app.choice` records when `@avioos/editor` is active.
+      let wroteAtoms = false;
       const preScope = await tx.byUrn(BUILTIN_SCOPE_URN);
       const editorSpec = manifest.find(s => s.name === "editor");
       if (editorSpec !== undefined && isSeedBuiltinScope(preScope) && preScope.parent_id === registry.id) {
@@ -305,6 +306,7 @@ export async function syncBuiltinApps(
           let editorEntry = await tx.child(preScope.id, editorSpec.name);
           if (editorEntry === null) {
             editorEntry = await tx.create({ parent_id: preScope.id, doc: { name: editorSpec.name, type: KIND } });
+            wroteAtoms = true;
           }
           if (editorEntry.type === KIND && (await tx.child(editorEntry.id, BUILTIN_MIGRATED_MARK)) === null) {
             let anyDisabled = false;
@@ -346,11 +348,14 @@ export async function syncBuiltinApps(
               const disabledDoc = { name: BUILTIN_DISABLED_MARK, type: MARK, disabled: true };
               if (existingDisabled === null) {
                 await tx.create({ parent_id: editorEntry.id, doc: disabledDoc });
+                wroteAtoms = true;
               } else if (existingDisabled.type !== MARK) {
                 await tx.remove(existingDisabled.id);
                 await tx.create({ parent_id: editorEntry.id, doc: disabledDoc });
+                wroteAtoms = true;
               } else if (existingDisabled.doc.disabled !== true) {
                 await tx.update(existingDisabled.id, { doc: disabledDoc });
+                wroteAtoms = true;
               }
               warnEditorDisabledVersion = editorSpec.version;
             }
@@ -360,11 +365,14 @@ export async function syncBuiltinApps(
               const grantsDoc = { name: BUILTIN_GRANTS_MARK, type: MARK, grants: allowed };
               if (existingGrants === null) {
                 await tx.create({ parent_id: editorEntry.id, doc: grantsDoc });
+                wroteAtoms = true;
               } else if (existingGrants.type !== MARK) {
                 await tx.remove(existingGrants.id);
                 await tx.create({ parent_id: editorEntry.id, doc: grantsDoc });
+                wroteAtoms = true;
               } else {
                 await tx.update(existingGrants.id, { doc: grantsDoc });
+                wroteAtoms = true;
               }
             }
 
@@ -377,6 +385,7 @@ export async function syncBuiltinApps(
               parent_id: editorEntry.id,
               doc: { name: BUILTIN_MIGRATED_MARK, type: MARK, from: [...RETIRED_BUILTIN_NAMES] },
             });
+            wroteAtoms = true;
           }
         }
       }
@@ -465,6 +474,7 @@ export async function syncBuiltinApps(
         let entry = await tx.child(scope.id, spec.name);
         if (entry === null) {
           entry = await tx.create({ parent_id: scope.id, doc: { name: spec.name, type: KIND } });
+          wroteAtoms = true;
         } else if (entry.type !== KIND) {
           warnDigestMismatchCount++;
           continue;
@@ -493,6 +503,7 @@ export async function syncBuiltinApps(
             },
           };
           version = await tx.create({ parent_id: entry.id, doc: versionDoc });
+          wroteAtoms = true;
         } else {
           // G15, FL14, FL18: versions are immutable; never overwrite or trust a tampered digest or `doc.app`.
           if (!versionMatchesBuiltinManifest(version, spec)) {
@@ -522,6 +533,7 @@ export async function syncBuiltinApps(
             },
           });
           synced++;
+          wroteAtoms = true;
         }
       }
 
@@ -530,7 +542,7 @@ export async function syncBuiltinApps(
         warnNoAuthRead = true;
       }
 
-      if (synced > 0) await tx.markLinkSweepNeeded();
+      if (wroteAtoms) await tx.markLinkSweepNeeded();
       return { synced, retired, purged, skippedSquatted: false };
     });
   });

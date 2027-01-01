@@ -64,7 +64,12 @@ export async function runLinkDailySlice(
     maxTextBytes?: number;
     intervalMs?: number;
     onlyRow?: { from_id: Id; key: string; doc_bytes: number };
-    onSelected?: (info: { rows: readonly { from_id: Id; key: string; doc_bytes: number }[]; nextCursor: string; done: boolean }) => void;
+    onSelected?: (info: {
+      rows: readonly { from_id: Id; key: string; doc_bytes: number }[];
+      nextCursor: string;
+      done: boolean;
+      startedRound: boolean;
+    }) => void;
     now?: () => number;
     tryNow?: boolean;
   } = {},
@@ -195,6 +200,7 @@ export async function runLinkDailySlice(
         rows: [...selectedNames, ...selectedPaths],
         nextCursor: done ? "" : encodeDailyCursor(lastFrom, lastKey),
         done,
+        startedRound,
       });
     }
 
@@ -451,7 +457,12 @@ export function openLinkDaily(
       });
     try {
       while (!stopped) {
-        let selectedInfo: { rows: readonly { from_id: Id; key: string; doc_bytes: number }[]; nextCursor: string; done: boolean } | null = null;
+        let selectedInfo: {
+          rows: readonly { from_id: Id; key: string; doc_bytes: number }[];
+          nextCursor: string;
+          done: boolean;
+          startedRound: boolean;
+        } | null = null;
         let res: LinkDailySliceResult;
         try {
           res = await runLinkDailySlice(kernel, linkWaker, {
@@ -477,7 +488,12 @@ export function openLinkDaily(
             connBackoffMs = Math.min(CONN_RETRY_MAX_MS, connBackoffMs * 2);
             continue;
           }
-          const info = selectedInfo as { rows: readonly { from_id: Id; key: string; doc_bytes: number }[]; nextCursor: string; done: boolean } | null;
+          const info = selectedInfo as {
+            rows: readonly { from_id: Id; key: string; doc_bytes: number }[];
+            nextCursor: string;
+            done: boolean;
+            startedRound: boolean;
+          } | null;
           if (info === null || info.rows.length === 0) {
             log.error("link daily round failed", error);
             armTimer(intervalMs);
@@ -510,7 +526,10 @@ export function openLinkDaily(
           }
           if (retryableAbort) continue;
           try {
-            await kernel.setLinkSweepState({ dailyCursor: info.nextCursor });
+            await kernel.setLinkSweepState({
+              dailyCursor: info.nextCursor,
+              ...(info.startedRound ? { dailyAt: now() } : {}),
+            });
           } catch (cursorErr) {
             if (cursorErr instanceof AtomError && cursorErr.code === "store.closed") break;
             if (isTransientConnectionError(cursorErr)) {
