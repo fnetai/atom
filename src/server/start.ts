@@ -527,7 +527,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const vec = openVecRuntime({
       kernel,
       log,
-      dataDirPath: settings.cache ?? settings.profileDir ?? dataDir(process.env, process.platform),
+      dataDirPath: settings.cache ?? dataDir(process.env, process.platform),
       ...options.vec,
       endpoint: options.vec?.endpoint ?? (() => meaningRef?.resolveEndpoint() ?? null),
       ensureEndpointForGen:

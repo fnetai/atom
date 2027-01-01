@@ -2,9 +2,9 @@
 // GitHub Contents API tap publishing (`publish-homebrew.ts`).
 
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { ReleaseManifest } from "../../src/cli/release";
 import { extractFormulaVersion, publishHomebrewFormula } from "./publish-homebrew";
 import { renderHomebrewFormula } from "./render-homebrew";
@@ -60,6 +60,12 @@ describe("DI11 (#223): Homebrew formula rendering and tap publishing", () => {
       expect(rb).toContain(`avioos-linux-x64.gz`);
       expect(rb).toContain("avioos-notify.app");
       expect(rb).toContain("brew upgrade avioos");
+      // Keep `@rpath` on `libavioos_vec.dylib` so Homebrew neither fails relocating headers nor re-signs it.
+      const classStart = rb.indexOf("class Avioos < Formula");
+      const firstDef = rb.indexOf("def install");
+      expect(classStart).toBeGreaterThanOrEqual(0);
+      expect(firstDef).toBeGreaterThan(classStart);
+      expect(rb.slice(classStart, firstDef)).toMatch(/^\s*preserve_rpath\s*$/m);
 
       // Check Ruby syntax directly when `ruby` is available on the runner.
       if (Bun.which("ruby")) {
@@ -74,6 +80,14 @@ describe("DI11 (#223): Homebrew formula rendering and tap publishing", () => {
         }
       }
     }
+    // Checked-in template formula keeps `preserve_rpath` inside the class too.
+    const templateRb = readFileSync(resolve(import.meta.dir, "..", "..", "packaging", "homebrew", "avioos.rb"), "utf8");
+    const tClass = templateRb.indexOf("class Avioos < Formula");
+    const tDef = templateRb.indexOf("def install");
+    expect(tClass).toBeGreaterThanOrEqual(0);
+    expect(tDef).toBeGreaterThan(tClass);
+    expect(templateRb.slice(tClass, tDef)).toMatch(/^\s*preserve_rpath\s*$/m);
+
     // Refuses dev-versioned manifest under beta/stable channel.
     expect(() => renderHomebrewFormula(makeManifest("0.1.0-dev.5", "beta"))).toThrow(/does not match channel/);
   });
