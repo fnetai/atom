@@ -130,70 +130,81 @@ async function ensureInfoOpen(p: Page): Promise<void> {
 async function installFetchPatch(p: Page): Promise<void> {
   await p.evaluate(`(() => {
     if (!window.__origLinksFetch) window.__origLinksFetch = window.fetch.bind(window);
-    window.__linksMode = { kind: "live", reqs: [] };
+    window.__linksMode = { kind: "live", reqs: [], done: 0 };
     window.fetch = async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const m = url.match(/\\/api\\/v1\\/atoms\\/([^/]+)\\/(links|backlinks|related)(?:\\?.*)?$/);
       if (m) {
-        window.__linksMode.reqs.push({ id: decodeURIComponent(m[1]), op: m[2], url, at: performance.now() });
         const mode = window.__linksMode;
-        if (mode.kind === "delay") {
-          const ms = mode.delays?.[m[2]] ?? 0;
-          if (ms > 0) {
+        mode.reqs.push({ id: decodeURIComponent(m[1]), op: m[2], url, at: performance.now() });
+        try {
+          if (mode.kind === "delay") {
+            const ms = mode.delays?.[m[2]] ?? 0;
+            if (ms > 0) {
+              await new Promise((resolve, reject) => {
+                const end = performance.now() + ms;
+                let t = 0;
+                const tick = () => {
+                  if (performance.now() >= end) resolve();
+                  else t = setTimeout(tick, 20);
+                };
+                tick();
+                init?.signal?.addEventListener("abort", () => {
+                  clearTimeout(t);
+                  reject(new DOMException("Aborted", "AbortError"));
+                }, { once: true });
+              });
+            }
+          } else if (mode.kind === "status-count") {
+            mode.counts = mode.counts ?? {};
+            mode.counts[m[2]] = (mode.counts[m[2]] ?? 0) + 1;
+            if (mode.counts[m[2]] <= (mode.failFirst ?? 1)) {
+              return new Response(JSON.stringify({ error: "search.too_many", wait: 0 }), {
+                status: mode.status ?? 429,
+                headers: { "content-type": "application/json", "Retry-After": mode.retryAfter ?? "0" },
+              });
+            }
+          } else if (mode.kind === "hold") {
             await new Promise((resolve, reject) => {
-              const t = setTimeout(resolve, ms);
+              const check = () => {
+                if (mode.release === true) resolve();
+                else setTimeout(check, 20);
+              };
+              check();
               init?.signal?.addEventListener("abort", () => {
-                clearTimeout(t);
                 reject(new DOMException("Aborted", "AbortError"));
               }, { once: true });
             });
-          }
-        } else if (mode.kind === "status-count") {
-          mode.counts = mode.counts ?? {};
-          mode.counts[m[2]] = (mode.counts[m[2]] ?? 0) + 1;
-          if (mode.counts[m[2]] <= (mode.failFirst ?? 1)) {
+          } else if (mode.kind === "status-op") {
+            if (m[2] === mode.op) {
+              return new Response(JSON.stringify({ error: "permission.denied" }), {
+                status: mode.status ?? 403,
+                headers: { "content-type": "application/json" },
+              });
+            }
+          } else if (mode.kind === "status") {
             return new Response(JSON.stringify({ error: "search.too_many", wait: 0 }), {
               status: mode.status ?? 429,
               headers: { "content-type": "application/json", "Retry-After": mode.retryAfter ?? "0" },
             });
-          }
-        } else if (mode.kind === "hold") {
-          await new Promise((resolve, reject) => {
-            const check = () => {
-              if (mode.release === true) resolve();
-              else setTimeout(check, 20);
-            };
-            check();
-            init?.signal?.addEventListener("abort", () => {
-              reject(new DOMException("Aborted", "AbortError"));
-            }, { once: true });
-          });
-        } else if (mode.kind === "status-op") {
-          if (m[2] === mode.op) {
-            return new Response(JSON.stringify({ error: "permission.denied" }), {
-              status: mode.status ?? 403,
-              headers: { "content-type": "application/json" },
-            });
-          }
-        } else if (mode.kind === "status") {
-          return new Response(JSON.stringify({ error: "search.too_many", wait: 0 }), {
-            status: mode.status ?? 429,
-            headers: { "content-type": "application/json", "Retry-After": mode.retryAfter ?? "0" },
-          });
-        } else if (mode.kind === "catching-up-empty") {
-          const key = m[2] === "links" ? "links" : m[2] === "backlinks" ? "backlinks" : "related";
-          return new Response(JSON.stringify({ [key]: [], more: false, catching_up: true }), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          });
-        } else if (mode.kind === "custom-fixture") {
-          const body = mode.responses?.[m[2]];
-          if (body !== undefined) {
-            return new Response(JSON.stringify(body), {
+          } else if (mode.kind === "catching-up-empty") {
+            const key = m[2] === "links" ? "links" : m[2] === "backlinks" ? "backlinks" : "related";
+            return new Response(JSON.stringify({ [key]: [], more: false, catching_up: true }), {
               status: 200,
               headers: { "content-type": "application/json" },
             });
+          } else if (mode.kind === "custom-fixture") {
+            const body = mode.responses?.[m[2]];
+            if (body !== undefined) {
+              return new Response(JSON.stringify(body), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
+            }
           }
+          return await window.__origLinksFetch(input, init);
+        } finally {
+          mode.done = (mode.done ?? 0) + 1;
         }
       }
       return window.__origLinksFetch(input, init);
@@ -202,7 +213,7 @@ async function installFetchPatch(p: Page): Promise<void> {
 }
 
 async function resetFetchMode(p: Page): Promise<void> {
-  await p.evaluate(`window.__linksMode = { kind: "live", reqs: [] }`);
+  await p.evaluate(`window.__linksMode = { kind: "live", reqs: [], done: 0 }`);
 }
 
 async function readSectionNames(p: Page, heading: string): Promise<Array<{ name: string; detail: string }>> {
@@ -355,6 +366,7 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
     await ensureInfoOpen(p);
 
     // Nothing shown during the first second.
+    // timer-wait: confirm loading hint does not appear during the first second
     await Bun.sleep(250);
     expect(await p.evaluate<boolean>(`document.querySelector(".inspector-links") === null`)).toBe(true);
 
@@ -533,13 +545,16 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
     await resize(p, { width: 1280, height: 800, mobile: false }, `document.documentElement.clientWidth === 1280`);
 
     await p.go(`${origin}/atoms/${ids.isolated}`);
+    expect(await p.until(`document.querySelector('button[aria-label="Info"]') !== null`)).toBe(true);
+    await installFetchPatch(p);
+    await resetFetchMode(p);
     await ensureInfoOpen(p);
-    await Bun.sleep(500);
+    expect(await p.until(`window.__linksMode.done === 3`, 5000)).toBe(true);
+    await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
     expect(await p.evaluate<boolean>(`document.querySelector(".inspector-links") === null`)).toBe(true);
     await saveShot(p, "desktop-light-none.png");
 
-    await installFetchPatch(p);
-    await p.evaluate(`window.__linksMode = { kind: "catching-up-empty", reqs: [] }`);
+    await p.evaluate(`window.__linksMode = { kind: "catching-up-empty", reqs: [], done: 0 }`);
     expect(await clickWhen(p, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await p.until(`document.querySelector(".inspector") === null`)).toBe(true);
     expect(await clickWhen(p, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
@@ -606,9 +621,10 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
     };
 
     // 1. Hold all 3 refresh answers while saving the note: rows and focus stay throughout.
-    await p.evaluate(`window.__linksMode = { kind: "hold", release: false, reqs: [] }`);
+    await p.evaluate(`window.__linksMode = { kind: "hold", release: false, reqs: [], done: 0 }`);
     await saveHub("held-1");
     expect(await p.until(`window.__linksMode.reqs.length === 3`, 5000)).toBe(true);
+    // timer-wait: confirm held refresh does not clear sections or drop row focus
     await Bun.sleep(150);
     const duringHold = await p.evaluate<{ headings: number; stillFocused: boolean; title: string | null }>(`(() => {
       const el = document.activeElement;
@@ -622,7 +638,8 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
 
     // Release and confirm everything stays intact with focus preserved.
     await p.evaluate(`window.__linksMode.release = true`);
-    await Bun.sleep(250);
+    expect(await p.until(`window.__linksMode.done === 3`, 5000)).toBe(true);
+    await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
     const afterRelease = await p.evaluate<{ headings: number; stillFocused: boolean; title: string | null }>(`(() => {
       const el = document.activeElement;
       return {
@@ -634,15 +651,17 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
     expect(afterRelease).toEqual({ headings: 3, stillFocused: true, title: focusedTitle });
 
     // 2. Refresh returns 503: last good rows stay and NO error / Try again line appears.
-    await p.evaluate(`window.__linksMode = { kind: "status", status: 503, reqs: [] }`);
+    await p.evaluate(`window.__linksMode = { kind: "status", status: 503, reqs: [], done: 0 }`);
     await saveHub("err-503");
     expect(await p.until(`window.__linksMode.reqs.length === 3`, 5000)).toBe(true);
-    await Bun.sleep(250);
+    expect(await p.until(`window.__linksMode.done === 3`, 5000)).toBe(true);
+    // timer-wait: confirm failed 503 refresh does not show error or clear rows
+    await Bun.sleep(100);
     expect(await readHeadings(p)).toEqual(["Links to", "Linked from", "Related"]);
     expect(await p.evaluate<boolean>(`document.querySelector(".inspector-links .links-status-row") === null`)).toBe(true);
 
     // 3. Refresh returns 403 for backlinks: calm answer empties "Linked from" cleanly.
-    await p.evaluate(`window.__linksMode = { kind: "status-op", op: "backlinks", status: 403, reqs: [] }`);
+    await p.evaluate(`window.__linksMode = { kind: "status-op", op: "backlinks", status: 403, reqs: [], done: 0 }`);
     await saveHub("perm-403");
     expect(await p.until(`window.__linksMode.reqs.length === 3`, 5000)).toBe(true);
     expect(await p.until(`document.querySelectorAll(".inspector-links section").length === 2`, 5000)).toBe(true);
@@ -673,6 +692,7 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
     for (let i = 0; i < 10; i++) {
       await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
       await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      // timer-wait: confirm 350 ms switch debounce does not fire between rapid arrow moves
       await Bun.sleep(50);
     }
 
