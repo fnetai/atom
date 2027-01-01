@@ -60,12 +60,16 @@ describe("DI11 (#223): Homebrew formula rendering and tap publishing", () => {
       expect(rb).toContain(`avioos-linux-x64.gz`);
       expect(rb).toContain("avioos-notify.app");
       expect(rb).toContain("brew upgrade avioos");
-      // Keep `@rpath` on `libavioos_vec.dylib` so Homebrew neither fails relocating headers nor re-signs it.
-      const classStart = rb.indexOf("class Avioos < Formula");
+      // Keep `@rpath` on `libavioos_vec.dylib` in Homebrew style order (after `on_linux`, before `def install`).
+      const onLinuxStart = rb.indexOf("on_linux do");
       const firstDef = rb.indexOf("def install");
-      expect(classStart).toBeGreaterThanOrEqual(0);
-      expect(firstDef).toBeGreaterThan(classStart);
-      expect(rb.slice(classStart, firstDef)).toMatch(/^\s*preserve_rpath\s*$/m);
+      expect(onLinuxStart).toBeGreaterThanOrEqual(0);
+      expect(firstDef).toBeGreaterThan(onLinuxStart);
+      expect(rb.slice(0, onLinuxStart)).not.toMatch(/^\s*preserve_rpath\s*$/m);
+      const between = rb.slice(onLinuxStart, firstDef);
+      const onLinuxEnd = between.lastIndexOf("\n  end");
+      expect(onLinuxEnd).toBeGreaterThanOrEqual(0);
+      expect(between.slice(onLinuxEnd)).toMatch(/^\s*preserve_rpath\s*$/m);
 
       // Check Ruby syntax directly when `ruby` is available on the runner.
       if (Bun.which("ruby")) {
@@ -80,13 +84,17 @@ describe("DI11 (#223): Homebrew formula rendering and tap publishing", () => {
         }
       }
     }
-    // Checked-in template formula keeps `preserve_rpath` inside the class too.
+    // Checked-in template formula keeps `preserve_rpath` in Homebrew style order (after `on_linux`, before `def install`).
     const templateRb = readFileSync(resolve(import.meta.dir, "..", "..", "packaging", "homebrew", "avioos.rb"), "utf8");
-    const tClass = templateRb.indexOf("class Avioos < Formula");
+    const tLinuxStart = templateRb.indexOf("on_linux do");
     const tDef = templateRb.indexOf("def install");
-    expect(tClass).toBeGreaterThanOrEqual(0);
-    expect(tDef).toBeGreaterThan(tClass);
-    expect(templateRb.slice(tClass, tDef)).toMatch(/^\s*preserve_rpath\s*$/m);
+    expect(tLinuxStart).toBeGreaterThanOrEqual(0);
+    expect(tDef).toBeGreaterThan(tLinuxStart);
+    expect(templateRb.slice(0, tLinuxStart)).not.toMatch(/^\s*preserve_rpath\s*$/m);
+    const tBetween = templateRb.slice(tLinuxStart, tDef);
+    const tLinuxEnd = tBetween.lastIndexOf("\n  end");
+    expect(tLinuxEnd).toBeGreaterThanOrEqual(0);
+    expect(tBetween.slice(tLinuxEnd)).toMatch(/^\s*preserve_rpath\s*$/m);
 
     // Refuses dev-versioned manifest under beta/stable channel.
     expect(() => renderHomebrewFormula(makeManifest("0.1.0-dev.5", "beta"))).toThrow(/does not match channel/);

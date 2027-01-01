@@ -77,22 +77,6 @@ jobs:
           PIN_VERSION: ${{ needs.resolve.outputs.pin_version }}
         run: |
           set -euo pipefail
-          OS="$(uname -s)"
-          UNIT_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/avioos@default.service"
-          if [ -e "$HOME/.local/bin/avioos" ] || [ -L "$HOME/.local/bin/avioos" ] || { [ "${OS}" = "Darwin" ] && [ -e "$HOME/Applications/avioos.app" ]; }; then
-            echo "::warning::Stale avioos install found on runner before native install check; removing it first."
-            if [ -x "$HOME/.local/bin/avioos" ]; then
-              "$HOME/.local/bin/avioos" uninstall --json >/dev/null 2>&1 || true
-            fi
-            rm -f "$HOME/.local/bin/avioos" "$HOME/.local/bin/avioos.previous"
-            if [ "${OS}" = "Darwin" ]; then
-              rm -rf "$HOME/Applications/avioos.app" "$HOME/Applications/.avioos.previous"
-              rm -f "$HOME/Library/LaunchAgents/com.avioos.default.plist"
-              bun scripts/macos/clean-launchservices.ts || true
-            else
-              rm -f "${UNIT_FILE}"
-            fi
-          fi
           INSTALL_CMD="$(bun scripts/ci/extract-readme-install.ts --field install_cmd)"
           printf 'Running README install command: %s\n' "${INSTALL_CMD}"
           if [ -n "${PIN_VERSION}" ]; then
@@ -222,23 +206,6 @@ jobs:
           if curl -fsS --max-time 1 http://127.0.0.1:4280/health >/dev/null 2>&1; then
             echo "avioos still answered /health after uninstall" >&2
             exit 1
-          fi
-      - name: Clean up any leftover native install
-        if: always()
-        run: |
-          set +e
-          OS="$(uname -s)"
-          UNIT_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/avioos@default.service"
-          if [ -x "$HOME/.local/bin/avioos" ]; then
-            "$HOME/.local/bin/avioos" uninstall --json >/dev/null 2>&1 || true
-          fi
-          rm -f "$HOME/.local/bin/avioos" "$HOME/.local/bin/avioos.previous"
-          if [ "${OS}" = "Darwin" ]; then
-            rm -rf "$HOME/Applications/avioos.app" "$HOME/Applications/.avioos.previous"
-            rm -f "$HOME/Library/LaunchAgents/com.avioos.default.plist"
-            bun scripts/macos/clean-launchservices.ts || true
-          else
-            rm -f "${UNIT_FILE}"
           fi
 
   alpine:
@@ -492,18 +459,6 @@ jobs:
           fi
           command -v brew
 
-          if brew list --formula fnetai/tap/avioos >/dev/null 2>&1 || brew list --formula avioos >/dev/null 2>&1; then
-            echo "::warning::Stale Homebrew avioos install found on runner before check; removing it first."
-            if command -v avioos >/dev/null 2>&1; then
-              avioos uninstall --json >/dev/null 2>&1 || true
-            fi
-            HOMEBREW_NO_AUTO_UPDATE=1 brew uninstall --force avioos || true
-            HOMEBREW_NO_AUTO_UPDATE=1 brew untap fnetai/tap || true
-            if [ "$(uname -s)" = "Darwin" ]; then
-              bun scripts/macos/clean-launchservices.ts || true
-            fi
-          fi
-
           if [ "${README_HAS_HOMEBREW}" = "true" ]; then
             HB_INSTALL_CMD="$(bun scripts/ci/extract-readme-install.ts --field homebrew_install_cmd)"
           else
@@ -634,25 +589,4 @@ jobs:
           if curl -fsS --max-time 1 http://127.0.0.1:4280/health >/dev/null 2>&1; then
             echo "avioos still answered /health after uninstall" >&2
             exit 1
-          fi
-      - name: Clean up any leftover Homebrew install
-        if: always()
-        run: |
-          set +e
-          if [ -x /opt/homebrew/bin/brew ]; then
-            eval "$(/opt/homebrew/bin/brew shellenv)"
-          elif [ -x /home/linuxbrew/.linuxbrew/bin/brew ]; then
-            eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
-          fi
-          if command -v avioos >/dev/null 2>&1; then
-            avioos uninstall --json >/dev/null 2>&1 || true
-          fi
-          if command -v brew >/dev/null 2>&1; then
-            if brew list --formula fnetai/tap/avioos >/dev/null 2>&1 || brew list --formula avioos >/dev/null 2>&1; then
-              HOMEBREW_NO_AUTO_UPDATE=1 brew uninstall --force avioos || true
-            fi
-            HOMEBREW_NO_AUTO_UPDATE=1 brew untap fnetai/tap || true
-          fi
-          if [ "$(uname -s)" = "Darwin" ]; then
-            bun scripts/macos/clean-launchservices.ts || true
           fi

@@ -6,9 +6,6 @@ class Avioos < Formula
   homepage "https://github.com/fnetai/atom"
   version "0.0.0-unreleased"
   license "MIT"
-  # Keep `@rpath` in `Contents/Frameworks/libavioos_vec.dylib` intact: rewriting it fails when
-  # the header lacks room for a Cellar path and would break/re-sign our Developer ID signature.
-  preserve_rpath
 
   on_macos do
     depends_on macos: :tahoe
@@ -27,6 +24,10 @@ class Avioos < Formula
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
   end
+
+  # Keep `@rpath` in `Contents/Frameworks/libavioos_vec.dylib` intact: rewriting it fails when
+  # the header lacks room for a Cellar path and would break/re-sign our Developer ID signature.
+  preserve_rpath
 
   def install
     if OS.mac?
