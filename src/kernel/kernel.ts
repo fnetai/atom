@@ -156,6 +156,8 @@ import {
   textOrNull,
 } from "./rules";
 
+import type { AskWordSearchResult } from "./ask-words";
+import { askWordSearchAsSqlite } from "./search/sqlite-ask";
 import { findAsSqlite, type SqliteSearchHost } from "./search/sqlite";
 import {
   allTypeSearchPathsSqlite,
@@ -445,6 +447,19 @@ export interface KernelReader {
     place?: FindPlace,
     filters?: FindFilters,
   ): Promise<Found>;
+  /** SM1, SM2c, SM3, SM5a: any-of content-word passage search with caller-safe local BM25 over heading passages. */
+  askWordSearchAs(
+    user_id: Id,
+    permission: string,
+    question: string,
+    options?: {
+      readonly limit?: number;
+      readonly also?: (place: Place) => boolean | Promise<boolean>;
+      readonly from?: Id;
+      readonly place?: FindPlace;
+      readonly filters?: FindFilters;
+    },
+  ): Promise<AskWordSearchResult>;
   place(id: Id): Promise<Place | null>;
   /** #297: fetches atom metadata (without doc/config) for a batch of IDs in one pass. */
   places(ids: readonly Id[]): Promise<Map<Id, Place>>;
@@ -1970,6 +1985,22 @@ export class SqliteKernel implements Kernel {
     filters?: FindFilters,
   ): Promise<Found> {
     return this.#findAsOp(undefined, user_id, permission, sought, limit, also, from, within, place, filters);
+  }
+
+  /** SM1, SM2c, SM3, SM5a: any-of content-word passage search with caller-safe local BM25 over heading passages. */
+  askWordSearchAs(
+    user_id: Id,
+    permission: string,
+    question: string,
+    options?: {
+      readonly limit?: number;
+      readonly also?: (place: Place) => boolean | Promise<boolean>;
+      readonly from?: Id;
+      readonly place?: FindPlace;
+      readonly filters?: FindFilters;
+    },
+  ): Promise<AskWordSearchResult> {
+    return this.#askWordSearchAsOp(undefined, user_id, permission, question, options);
   }
 
   /**
@@ -5486,6 +5517,40 @@ export class SqliteKernel implements Kernel {
     );
   }
 
+  async #askWordSearchAsOp(
+    explicit: TxContext | undefined,
+    user_id: Id,
+    permission: string,
+    question: string,
+    options?: {
+      readonly limit?: number;
+      readonly also?: (place: Place) => boolean | Promise<boolean>;
+      readonly from?: Id;
+      readonly place?: FindPlace;
+      readonly filters?: FindFilters;
+    },
+  ): Promise<AskWordSearchResult> {
+    if (this.#closed) throw new AtomError("store.closed");
+    const ctx = this.#resolveCtx(explicit);
+    if (ctx !== null) {
+      try {
+        return await askWordSearchAsSqlite(this.#searchHost(ctx.writeState), user_id, permission, question, options);
+      } catch (error) {
+        throw nameOf(error);
+      }
+    }
+    return await this.#runReading(
+      async () => {
+        try {
+          return await askWordSearchAsSqlite(this.#searchHost(null), user_id, permission, question, options);
+        } catch (error) {
+          throw nameOf(error);
+        }
+      },
+      undefined,
+    );
+  }
+
   async #runReading<T>(work: (tx: ReadTx) => T | Promise<T>, explicit: TxContext | undefined): Promise<T> {
     if (this.#closed) throw new AtomError("store.closed");
     const outer = this.#resolveCtx(explicit);
@@ -5824,6 +5889,8 @@ export class SqliteKernel implements Kernel {
         this.#readOp(ctx, () => this.#subtreeAsSync(user_id, permission, id, page, also, closing)),
       findAs: (user_id, permission, sought, limit, also, from, within, place, filters) =>
         this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place, filters),
+      askWordSearchAs: (user_id, permission, question, options) =>
+        this.#askWordSearchAsOp(ctx, user_id, permission, question, options),
       place: id => this.#readOp(ctx, () => this.#placeSync(id)),
       places: ids => this.#readOp(ctx, () => this.#placesSync(ids)),
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
@@ -5910,6 +5977,8 @@ export class SqliteKernel implements Kernel {
         this.#readOp(ctx, () => this.#subtreeAsSync(user_id, permission, id, page, also, closing)),
       findAs: (user_id, permission, sought, limit, also, from, within, place, filters) =>
         this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place, filters),
+      askWordSearchAs: (user_id, permission, question, options) =>
+        this.#askWordSearchAsOp(ctx, user_id, permission, question, options),
       place: id => this.#readOp(ctx, () => this.#placeSync(id)),
       places: ids => this.#readOp(ctx, () => this.#placesSync(ids)),
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),

@@ -186,6 +186,8 @@ import {
   levelOf,
 } from "./rules";
 import { nameIndexKeysOf } from "./search-rank";
+import type { AskWordSearchResult } from "./ask-words";
+import { askWordSearchAsPg } from "./search/postgres-ask";
 import { findAsPg, type PgSearchHost } from "./search/postgres";
 import {
   allTypeSearchPathsPg,
@@ -2145,6 +2147,21 @@ export class PostgresKernel implements Kernel {
     return this.#findAsOp(undefined, user_id, permission, sought, limit, also, from, within, place, filters);
   }
 
+  askWordSearchAs(
+    user_id: Id,
+    permission: string,
+    question: string,
+    options?: {
+      readonly limit?: number;
+      readonly also?: (place: Place) => boolean | Promise<boolean>;
+      readonly from?: Id;
+      readonly place?: FindPlace;
+      readonly filters?: FindFilters;
+    },
+  ): Promise<AskWordSearchResult> {
+    return this.#askWordSearchAsOp(undefined, user_id, permission, question, options);
+  }
+
   async sweepPending(): Promise<string[]> {
     return await this.#readOp(undefined, async pg => (await pendingSweepTypesPg(this.#wordsHost(), pg)).map(entry => entry.type));
   }
@@ -2556,6 +2573,38 @@ export class PostgresKernel implements Kernel {
       const inner = this.#als.getStore()!;
       try {
         return await this.#findAsPg(inner.pg, null, user_id, permission, sought, limit, also, from, within, place, filters);
+      } catch (error) {
+        throw nameOf(error);
+      }
+    }, undefined);
+  }
+
+  async #askWordSearchAsOp(
+    explicit: PgTxContext | undefined,
+    user_id: Id,
+    permission: string,
+    question: string,
+    options?: {
+      readonly limit?: number;
+      readonly also?: (place: Place) => boolean | Promise<boolean>;
+      readonly from?: Id;
+      readonly place?: FindPlace;
+      readonly filters?: FindFilters;
+    },
+  ): Promise<AskWordSearchResult> {
+    if (this.#closed) throw new AtomError("store.closed");
+    const ctx = this.#resolveCtx(explicit);
+    if (ctx !== null) {
+      try {
+        return await askWordSearchAsPg(this.#searchHost(ctx.writeState), ctx.pg, user_id, permission, question, options);
+      } catch (error) {
+        throw nameOf(error);
+      }
+    }
+    return await this.#runReading(async () => {
+      const inner = this.#als.getStore()!;
+      try {
+        return await askWordSearchAsPg(this.#searchHost(null), inner.pg, user_id, permission, question, options);
       } catch (error) {
         throw nameOf(error);
       }
@@ -2993,6 +3042,8 @@ export class PostgresKernel implements Kernel {
         this.#readOp(ctx, pg => this.#subtreeAsPg(pg, user_id, permission, id, page, also, closing)),
       findAs: (user_id, permission, sought, limit, also, from, within, place, filters) =>
         this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place, filters),
+      askWordSearchAs: (user_id, permission, question, options) =>
+        this.#askWordSearchAsOp(ctx, user_id, permission, question, options),
       place: id => this.#readOp(ctx, pg => this.#placePg(pg, id)),
       places: ids => this.#readOp(ctx, pg => this.#placesPg(pg, ids)),
       placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
@@ -3079,6 +3130,8 @@ export class PostgresKernel implements Kernel {
         this.#readOp(ctx, pg => this.#subtreeAsPg(pg, user_id, permission, id, page, also, closing)),
       findAs: (user_id, permission, sought, limit, also, from, within, place, filters) =>
         this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place, filters),
+      askWordSearchAs: (user_id, permission, question, options) =>
+        this.#askWordSearchAsOp(ctx, user_id, permission, question, options),
       place: id => this.#readOp(ctx, pg => this.#placePg(pg, id)),
       places: ids => this.#readOp(ctx, pg => this.#placesPg(pg, ids)),
       placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
@@ -5997,6 +6050,7 @@ export class PostgresKernel implements Kernel {
       placeRowPg: (pg, id) => this.#placeRowPg(pg, id),
       placesPg: (pg, ids) => this.#placesPg(pg, ids),
       placesOfChildrenPg: (pg, parent, limit, after, options) => this.#placesOfChildrenPg(pg, parent, limit, after, options),
+      searchPathsOfPg: (pg, typeName) => this.#searchPathsOfPg(pg, typeName),
       flushPendingTexts: async pg => {
         if (ws !== null) {
           if (ws.textOps.length > 0) await this.#writeTextsPg(pg, ws, false);

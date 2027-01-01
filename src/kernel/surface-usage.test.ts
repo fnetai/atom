@@ -14,6 +14,7 @@ const KERNEL_TS = join(import.meta.dir, "kernel.ts");
 const ALLOWED_NO_PRODUCT_CALLER: Readonly<Record<string, string>> = {
   pragma: "Diagnostic SQLite pragma helper inspected by store/upgrade tests and tooling.",
   sweep: "Synchronous full-sweep convenience helper used by kernel/search unit tests; server uses sweepBatch().",
+  askWordSearchAs: "Any-of word passage search for `ask` (called by POST /api/v1/ask and MCP `ask` in the next commit).",
   vecPruneFloor: "Format 19 vector storage API (off by default); called by replica floor pruning (next PRs).",
   vecSetModel: "Format 19 vector storage API (off by default); called by Settings/model config routes (next PRs).",
 };
