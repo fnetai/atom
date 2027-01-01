@@ -65,7 +65,7 @@ queries:
 > `needs_consent` fail-closed `/api/show` guard, and question path), `POST /api/v1/ask`, and MCP
 > `ask` (step `f`), the Inspector Info sections (`d6`), and pressable note links in the reader
 > (`d7`), **Settings › Search by meaning**, and the `⌘K` "Close in meaning" box (step `g`) are built
-> (see `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM12` and `GR1`–`GR7`).
+> (see `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM13`, `SM17`, and `GR1`–`GR7`).
 > Priority: **English first**, keeping existing `SC9` Turkish `I/ı/İ/i` folding and pluggable
 > embedder/model seams intact so other languages can follow without rework.
 
@@ -116,7 +116,7 @@ library and its cross-target build/signing are proven.
 2. **Scores must reach the caller**, or nearest neighbours look like confident answers. We map
    calibrated per-model scores to three `sure` steps (`high`, `middling`, `low`) and lead with a
    plain warning when the best hit is `low`. Unmeasured models self-calibrate from 24 public pairs at turn-on; when uncalibrated or unseparated, every meaning-only hit is `low` (`SM3`, exact name match stays lexical `high`).
-3. **At most two passages per document**, prefixed with the atom title and heading when embedded.
+3. **At most one passage per document**, prefixed with the atom title and heading when embedded.
    Bullet lists of links make poor passages and are skipped during chunking; relations surface
    those links under `related` instead.
 4. **Fusing with word search hurt pure meaning** (three regressions in that earlier trial,

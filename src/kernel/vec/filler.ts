@@ -29,8 +29,8 @@
 
 import type { Id } from "../../../contract/model";
 import type { Kernel } from "../kernel";
-import { cutPassages, PASSAGE_TEXT_BYTES_MAX, type PassageKind } from "../passages";
-import { cutUtf8, isMarkdownAtomType, projectFieldsText } from "../text";
+import { cutPassages, formatBodyMetaLine, PASSAGE_TEXT_BYTES_MAX, type PassageKind } from "../passages";
+import { cutUtf8, isMarkdownAtomType } from "../text";
 import {
   bytesToHex,
   VEC_BACKFILL_BATCH,
@@ -187,12 +187,14 @@ export function computePrefixId(resolved: Pick<ResolvedModel, "queryPrefix" | "d
 export function buildEmbeddedInput(parts: {
   readonly atomName: string;
   readonly heading: string;
+  readonly metaLine?: string;
   readonly text: string;
   readonly docPrefix: string;
 }): string {
   const sections: string[] = [];
   if (parts.atomName.length > 0) sections.push(parts.atomName);
   if (parts.heading.length > 0) sections.push(parts.heading);
+  if (parts.metaLine !== undefined && parts.metaLine.length > 0) sections.push(parts.metaLine);
   sections.push(parts.text);
   const body = sections.join("\n\n");
   return parts.docPrefix.length > 0 ? `${parts.docPrefix}${body}` : body;
@@ -215,18 +217,19 @@ export function extractAtomChunks(atom: VecEligibleAtom, resolved: Pick<Resolved
   const out: ChunkCandidate[] = [];
   const seenKeys = new Set<string>();
   const isMarkdown = isMarkdownAtomType(atom.type);
+  const metaLine = isMarkdown ? formatBodyMetaLine(atom.doc) : "";
   let remainingBytes = PASSAGE_TEXT_BYTES_MAX;
 
   for (const path of atom.paths) {
     if (remainingBytes <= 0 || out.length > VEC_CHUNK_NO_MAX) break;
+    // SM13: never emit raw frontmatter `fields` passages; date/from/state attach to body passages only.
+    if (path.kind === "fields") continue;
     const rawValue = readFieldValue(atom.doc as Record<string, unknown>, path.parts);
     if (rawValue === undefined) continue;
 
     let fieldText = "";
     if (path.kind === "string") {
       if (typeof rawValue === "string" && rawValue.length > 0) fieldText = rawValue;
-    } else if (path.kind === "fields") {
-      fieldText = projectFieldsText(rawValue);
     } else if (Array.isArray(rawValue)) {
       const lines: string[] = [];
       for (const item of rawValue) {
@@ -276,6 +279,7 @@ export function extractAtomChunks(atom: VecEligibleAtom, resolved: Pick<Resolved
       const embeddedInput = buildEmbeddedInput({
         atomName: atom.name,
         heading: p.heading,
+        metaLine,
         text: p.text,
         docPrefix: resolved.docPrefix,
       });

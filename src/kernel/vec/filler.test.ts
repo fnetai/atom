@@ -14,6 +14,7 @@ import {
   assignChunkNosAndReuse,
   computePrefixId,
   extractAtomChunks,
+  sha256Bytes,
   VecFiller,
 } from "./filler";
 import { PROBE_SENTENCE, resolveModelSpec } from "./models";
@@ -1565,5 +1566,47 @@ describe("vec/filler (e5: SM6, SM7, SM8b, SM9, SM10, SM12, DI14)", () => {
 
     expect(fillerOff.state).toBe("off");
     expect(fillerOff.hasTimer).toBe(false);
+  });
+
+  test("SM13: extractAtomChunks skips fields path, embeds date/from/state on body passages only, and preserves body contentHash", () => {
+    const bodyText = "Quarterly launch checklist for the mobile client.";
+    const md = `---\ntags:\n  - hidden-tag\nqueries:\n  - When is launch?\ndate: 2027-03-14\nfrom: Elena\nstate: approved\n---\n\n# Plan\n${bodyText}`;
+    const chunks = extractAtomChunks(
+      {
+        id: "n1",
+        name: "Launch.md",
+        type: "atom.file.markdown",
+        urn: null,
+        doc: {
+          name: "Launch.md",
+          type: "atom.file.markdown",
+          text: md,
+          fields: {
+            tags: ["hidden-tag"],
+            queries: ["When is launch?"],
+            date: "2027-03-14",
+            from: "Elena",
+            state: "approved",
+            summary: "hidden summary",
+          },
+        },
+        paths: [
+          { name: "fields", parts: ["fields"], kind: "fields" },
+          { name: "text", parts: ["text"], kind: "string" },
+        ],
+      },
+      { docPrefix: "" },
+    );
+
+    expect(chunks.some(c => c.pathKey === "fields")).toBe(false);
+    const bodyChunk = chunks.find(c => c.kind === "passage")!;
+    const doorChunk = chunks.find(c => c.kind === "question")!;
+    expect(bodyChunk).toBeDefined();
+    expect(doorChunk).toBeDefined();
+    expect(bodyChunk.embeddedInput).toContain("date: 2027-03-14 · from: Elena · state: approved");
+    expect(bodyChunk.embeddedInput).not.toContain("hidden-tag");
+    expect(bodyChunk.embeddedInput).not.toContain("hidden summary");
+    expect(bodyChunk.contentHash).toEqual(sha256Bytes(bodyText));
+    expect(doorChunk.embeddedInput).not.toContain("date: 2027-03-14");
   });
 });

@@ -43,12 +43,45 @@ export const CALIBRATION_PAIRS: readonly (readonly [question: string, passage: s
   ["What is covered by the warranty of the washing machine?", "The maker repairs faults in parts and labour for two years. Damage from limescale, moving, or wrong use is not included."],
 ] as const).map(([q, p]) => Object.freeze([q, p] as const));
 
+/**
+ * SM13: 24 everyday public short door phrasings aligned 1-to-1 with `CALIBRATION_PAIRS`,
+ * used to measure separate max-of-K door thresholds for unknown models. Zero private text.
+ */
+export const CALIBRATION_DOORS: readonly string[] = Object.freeze([
+  "soft boiled egg timing minutes",
+  "bicycle chain keeps slipping off derailleur",
+  "when to transplant tomato seedlings outdoors",
+  "train delay compensation refund policy",
+  "git soft reset keep staged files",
+  "annual department budget approval timeline",
+  "laptop overheating noisy fan fix",
+  "database password rotation without downtime",
+  "winter hiking gear packing checklist",
+  "reasons customer ended subscription",
+  "beginner tips for reading music notes",
+  "server out of disk space behavior",
+  "are grapes toxic to dogs",
+  "landlord heating repair notice letter",
+  "decision to retire legacy mobile app",
+  "readable typography font size line length",
+  "why plant leaves appear green chlorophyll",
+  "unit testing clock dependent code fake time",
+  "documents required to open foreign bank account",
+  "better sleep hygiene habits bedtime",
+  "first week checklist new employee onboarding",
+  "dense sourdough loaf proofing starter issue",
+  "prevent concurrent job runs distributed lock lease",
+  "washing machine two year warranty exclusions",
+]);
+
 export interface CalibrationLevels {
   readonly calibrated: boolean;
   readonly sureHigh: number;
   readonly sureMid: number;
   readonly sureMarginFloor?: number | null;
   readonly sureMarginGap?: number | null;
+  readonly doorMid?: number | null;
+  readonly doorSpread?: number | null;
   readonly matchMedian: number;
   readonly wrongMedian: number;
   readonly wrongP99: number;
@@ -143,8 +176,66 @@ export function computeCalibrationFromVectors(
 }
 
 /**
- * Returns shipped SM3 thresholds for known calibrated models (zero HTTP calls), or embeds
- * `CALIBRATION_PAIRS` once (using family prefixes when recognized) to measure an unknown model.
+ * SM13: computes public base door threshold (`doorMid`) and wrong-door spread (`doorSpread`)
+ * from aligned question and short-door embedding vectors. Fails closed (`null, null`) when
+ * body calibration fails or when right/wrong door distributions do not cleanly separate.
+ */
+export function computeDoorCalibrationFromVectors(
+  queryVecs: readonly Float32Array[],
+  doorVecs: readonly Float32Array[],
+  bodyLevels: Pick<CalibrationLevels, "calibrated" | "sureMid" | "wrongMedian">,
+): { readonly doorMid: number | null; readonly doorSpread: number | null } {
+  if (!bodyLevels.calibrated) return { doorMid: null, doorSpread: null };
+  if (queryVecs.length !== doorVecs.length || queryVecs.length < 2) {
+    throw new Error("Door calibration requires equal-length question and door vector arrays (>= 2 pairs)");
+  }
+  const right: number[] = [];
+  const wrong: number[] = [];
+  for (let i = 0; i < queryVecs.length; i++) {
+    const q = queryVecs[i]!;
+    for (let j = 0; j < doorVecs.length; j++) {
+      const d = doorVecs[j]!;
+      if (q.length !== d.length) {
+        throw new Error("Door calibration vector dimensions do not match");
+      }
+      const s = cosineSimilarity(q, d);
+      if (i === j) right.push(s);
+      else wrong.push(s);
+    }
+  }
+  const rightSorted = right.filter(Number.isFinite).toSorted((a, b) => a - b);
+  const wrongSorted = wrong.filter(Number.isFinite).toSorted((a, b) => a - b);
+  if (rightSorted.length === 0 || wrongSorted.length === 0) {
+    return { doorMid: null, doorSpread: null };
+  }
+  const doorMatchMedian = quantile(rightSorted, 0.5);
+  const doorWrongMedian = quantile(wrongSorted, 0.5);
+  const doorWrongP99 = quantile(wrongSorted, 0.99);
+  const wrongMean = wrongSorted.reduce((acc, v) => acc + v, 0) / wrongSorted.length;
+  const wrongVar = wrongSorted.reduce((acc, v) => acc + (v - wrongMean) ** 2, 0) / wrongSorted.length;
+  const doorStd = Math.sqrt(wrongVar);
+  const separated =
+    doorMatchMedian > doorWrongP99 &&
+    doorMatchMedian > doorWrongMedian &&
+    Number.isFinite(doorStd) &&
+    doorStd >= 0;
+  if (!separated) return { doorMid: null, doorSpread: null };
+
+  const baseDoorMid = Math.max(
+    bodyLevels.sureMid,
+    bodyLevels.sureMid + Math.max(0, doorWrongMedian - bodyLevels.wrongMedian),
+    doorWrongP99,
+  );
+  if (!Number.isFinite(baseDoorMid) || baseDoorMid > 1 || doorStd > 1 || baseDoorMid >= doorMatchMedian) {
+    return { doorMid: null, doorSpread: null };
+  }
+  return { doorMid: baseDoorMid, doorSpread: doorStd };
+}
+
+/**
+ * Returns shipped SM3/SM13 thresholds for known calibrated models (zero HTTP calls), or embeds
+ * `CALIBRATION_PAIRS` and `CALIBRATION_DOORS` once (using family prefixes when recognized) to
+ * measure an unknown model.
  */
 export async function calibrateEndpointModel(
   endpoint: EmbedderEndpoint,
@@ -162,6 +253,8 @@ export async function calibrateEndpointModel(
         sureMid: resolved.sureMid,
         sureMarginFloor: resolved.sureMarginFloor,
         sureMarginGap: resolved.sureMarginGap,
+        doorMid: resolved.doorMid,
+        doorSpread: resolved.doorSpread,
         matchMedian: resolved.sureHigh,
         wrongMedian: 0,
         wrongP99: 0,
@@ -170,6 +263,7 @@ export async function calibrateEndpointModel(
   }
   const questions = CALIBRATION_PAIRS.map(([q]) => applyModelPrefix(resolved, "query", q));
   const passages = CALIBRATION_PAIRS.map(([, p]) => applyModelPrefix(resolved, "document", p));
+  const doors = CALIBRATION_DOORS.map(d => applyModelPrefix(resolved, "document", d));
   const timeoutMs = options?.timeoutMs ?? FILLER_TIMEOUT_MS;
   const qRes = await embedOnce({ ...endpoint, model: modelId }, questions, {
     timeoutMs,
@@ -187,9 +281,34 @@ export async function calibrateEndpointModel(
   if (dRes.vectors.length !== passages.length) {
     return { ok: false, error: { kind: "invalid_response" } };
   }
+  const bodyLevels = computeCalibrationFromVectors(qRes.vectors, dRes.vectors);
+  if (!bodyLevels.calibrated) {
+    return {
+      ok: true,
+      source: "measured",
+      levels: {
+        ...bodyLevels,
+        doorMid: null,
+        doorSpread: null,
+      },
+    };
+  }
+  const doorRes = await embedOnce({ ...endpoint, model: modelId, expectedDim: qRes.dim }, doors, {
+    timeoutMs,
+    signal: options?.signal,
+  });
+  if (!doorRes.ok) return { ok: false, error: doorRes.error };
+  if (doorRes.vectors.length !== doors.length) {
+    return { ok: false, error: { kind: "invalid_response" } };
+  }
+  const doorLevels = computeDoorCalibrationFromVectors(qRes.vectors, doorRes.vectors, bodyLevels);
   return {
     ok: true,
     source: "measured",
-    levels: computeCalibrationFromVectors(qRes.vectors, dRes.vectors),
+    levels: {
+      ...bodyLevels,
+      doorMid: doorLevels.doorMid,
+      doorSpread: doorLevels.doorSpread,
+    },
   };
 }

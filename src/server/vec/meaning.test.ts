@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exportStore, importStore } from "../../cli/export";
 import { Kernel } from "../../kernel/kernel";
+import { CALIBRATION_DOORS, CALIBRATION_PAIRS } from "../../kernel/vec/calibration";
+import { PROBE_SENTENCE } from "../../kernel/vec/models";
 import { SECRET_FOLDERS } from "../atoms";
 import { fingerprintOf } from "../key";
 import { SIGN_IN_SETTINGS_URN } from "../mcp/bans";
@@ -61,6 +63,7 @@ interface FakeServer {
   separatedCalibration: boolean;
   embedDelayMs: number;
   embedCalls: number;
+  embedInputs: string[][];
   showCalls: number;
   tagsCalls: number;
   lastAuth: string | null;
@@ -81,6 +84,7 @@ function createFakeEmbedServer(dim = 8): FakeServer {
     separatedCalibration: true,
     embedDelayMs: 0,
     embedCalls: 0,
+    embedInputs: [],
     showCalls: 0,
     tagsCalls: 0,
     lastAuth: null,
@@ -124,6 +128,7 @@ function createFakeEmbedServer(dim = 8): FakeServer {
         }
         const body = (await req.json()) as { input: string | string[] };
         const inputs = Array.isArray(body.input) ? body.input : [body.input];
+        state.embedInputs.push(inputs);
         const vecs = inputs.map((_text, idx) => {
           if (inputs.length === 1) return makeVec(dim, 0);
           if (!state.separatedCalibration) return makeVec(dim, 0);
@@ -417,8 +422,8 @@ describe("Settings › Search by meaning server routes (SM3, SM9–SM12, A27, A4
     expect(cloudRefused.body.error).toBe("meaning.needs_consent");
     fake.models = origModels;
 
-    // Enables local Ollama cleanly (no A27 proof, known qwen3 model => 0 calibration pair calls, only 1 probe_vec call).
-    const embedsBefore = fake.embedCalls;
+    // Enables local Ollama cleanly (no A27 proof, known qwen3 model => 0 calibration pair/door calls, probe_vec only).
+    const inputsBefore = fake.embedInputs.length;
     const en = await rig.req("POST", "/api/v1/system/meaning", {
       cookie: rig.adminCookie,
       guard: rig.adminGuard,
@@ -428,7 +433,15 @@ describe("Settings › Search by meaning server routes (SM3, SM9–SM12, A27, A4
     expect(en.body.enabled).toBe(true);
     expect(en.body.disclosure).toBe("local_ollama");
     expect(en.body.calibrated).toBe(true);
-    expect(fake.embedCalls - embedsBefore).toBe(1);
+    // Inspect request payloads rather than raw total count because enabling also wakes the filler.
+    const newEmbedBatches = fake.embedInputs.slice(inputsBefore);
+    expect(newEmbedBatches.some(b => b.length === 1 && b[0] === PROBE_SENTENCE)).toBe(true);
+    const calFirstQ = CALIBRATION_PAIRS[0]![0];
+    const calFirstP = CALIBRATION_PAIRS[0]![1];
+    const calFirstD = CALIBRATION_DOORS[0]!;
+    expect(
+      newEmbedBatches.some(b => b.some(t => t.includes(calFirstQ) || t.includes(calFirstP) || t.includes(calFirstD))),
+    ).toBe(false);
 
     const meta = await rig.app.kernel.vecMeta();
     expect(meta.model?.model_id).toBe("qwen3-embedding:0.6b");

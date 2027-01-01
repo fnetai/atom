@@ -7,9 +7,14 @@
 import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { cutPassages, PASSAGE_TEXT_BYTES_MAX } from "../../../src/kernel/passages";
-import { cutUtf8, projectFieldsText } from "../../../src/kernel/text";
-import { CALIBRATION_PAIRS, computeCalibrationFromVectors } from "../../../src/kernel/vec/calibration";
+import { cutPassages, formatBodyMetaLine, PASSAGE_TEXT_BYTES_MAX } from "../../../src/kernel/passages";
+import { cutUtf8 } from "../../../src/kernel/text";
+import {
+  CALIBRATION_DOORS,
+  CALIBRATION_PAIRS,
+  computeCalibrationFromVectors,
+  computeDoorCalibrationFromVectors,
+} from "../../../src/kernel/vec/calibration";
 import { buildEmbeddedInput, computePrefixId, sha256Bytes } from "../../../src/kernel/vec/filler";
 import { applyModelPrefix, PROBE_SENTENCE, resolveModelSpec } from "../../../src/kernel/vec/models";
 import { packQuantizedVec, quantizeInt8 } from "../../../src/kernel/vec/quantize";
@@ -99,43 +104,14 @@ async function embedBatch(texts: string[], batchSize = 32): Promise<Float32Array
   return out;
 }
 
-// 1. Cut every frozen doc identically to Filler/Ask (fields + body passages + up to 256 door rows).
+// 1. Cut every frozen doc identically to Filler/Ask (body passages with date/from/state metaLine + up to 256 door rows).
 const entries: ExamMetaEntry[] = [];
 const entryTexts: string[] = [];
 for (let docIdx = 0; docIdx < docs.length; docIdx++) {
   const d = docs[docIdx]!;
   const prepared = prepareFileDoc("markdown", { name: d.name, type: "atom.file.markdown", text: d.text }, null);
+  const metaLine = formatBodyMetaLine(prepared);
   let remainingBytes = PASSAGE_TEXT_BYTES_MAX;
-
-  // Synthetic `fields` path (matches `searchPathsOfTypeAtom` prepending `fields` for markdown).
-  const rawFields = prepared.fields;
-  const fieldText = projectFieldsText(rawFields);
-  if (fieldText.length > 0 && remainingBytes > 0) {
-    const boundedFields = cutUtf8(fieldText, remainingBytes);
-    remainingBytes -= Buffer.byteLength(boundedFields, "utf8");
-    if (remainingBytes > 0) remainingBytes -= 2;
-    const fCut = cutPassages(boundedFields, { markdown: false, maxBytes: PASSAGE_TEXT_BYTES_MAX });
-    fCut.passages.forEach((p, chunkIdx) => {
-      const embeddedInput = buildEmbeddedInput({
-        atomName: d.name,
-        heading: p.heading,
-        text: p.text,
-        docPrefix: resolved.docPrefix,
-      });
-      entries.push({
-        docIdx,
-        pathKey: "fields",
-        kind: "passage",
-        chunkIdx,
-        startU16: p.startU16,
-        endU16: p.endU16,
-        headingU16: p.headingU16,
-        contentHashHex: bytesToHex(p.contentHash),
-        inputHashHex: bytesToHex(sha256Bytes(embeddedInput)),
-      });
-      entryTexts.push(embeddedInput);
-    });
-  }
 
   // Body `text` path (markdown: true, maxQueries: 256 so future query-cap increases can reuse the same fixture without regeneration).
   if (remainingBytes > 0) {
@@ -165,6 +141,7 @@ for (let docIdx = 0; docIdx < docs.length; docIdx++) {
       const embeddedInput = buildEmbeddedInput({
         atomName: d.name,
         heading: p.heading,
+        metaLine,
         text: p.text,
         docPrefix: resolved.docPrefix,
       });
@@ -188,6 +165,8 @@ console.log(`Embedding ${entryTexts.length} entries, ${queriesFile.questions.len
 const calQ = await embedBatch(CALIBRATION_PAIRS.map(([q]) => applyModelPrefix(resolved, "query", q)));
 const calD = await embedBatch(CALIBRATION_PAIRS.map(([, p]) => applyModelPrefix(resolved, "document", p)));
 const calLevels = computeCalibrationFromVectors(calQ, calD);
+const calDoorVecs = await embedBatch(CALIBRATION_DOORS.map(d => applyModelPrefix(resolved, "document", d)));
+const doorLevels = computeDoorCalibrationFromVectors(calQ, calDoorVecs, calLevels);
 const [probeVec] = await embedBatch([PROBE_SENTENCE]);
 const queryTexts = queriesFile.questions.map(q => q.query.trim());
 const queryVecs = await embedBatch(queryTexts.map(q => applyModelPrefix(resolved, "query", q)));
@@ -213,6 +192,8 @@ const manifest: ExamManifest = {
     calibrated: calLevels.calibrated,
     sureHigh: calLevels.sureHigh,
     sureMid: calLevels.sureMid,
+    doorMid: doorLevels.doorMid,
+    doorSpread: doorLevels.doorSpread,
     matchMedian: calLevels.matchMedian,
     wrongMedian: calLevels.wrongMedian,
     wrongP99: calLevels.wrongP99,
@@ -225,5 +206,5 @@ const manifest: ExamManifest = {
 const blob = encodeVectorsFixture(manifest, packed);
 fs.writeFileSync(VECTORS_PATH, blob);
 console.log(
-  `Wrote ${VECTORS_PATH} (${(blob.byteLength / 1024).toFixed(1)} KB; dim=${dim}, entries=${entries.length}, queries=${queryTexts.length}, cal high=${calLevels.sureHigh.toFixed(4)} mid=${calLevels.sureMid.toFixed(4)})`,
+  `Wrote ${VECTORS_PATH} (${(blob.byteLength / 1024).toFixed(1)} KB; dim=${dim}, entries=${entries.length}, queries=${queryTexts.length}, cal high=${calLevels.sureHigh.toFixed(4)} mid=${calLevels.sureMid.toFixed(4)} doorMid=${doorLevels.doorMid?.toFixed(4) ?? "null"} doorSpread=${doorLevels.doorSpread?.toFixed(4) ?? "null"})`,
 );

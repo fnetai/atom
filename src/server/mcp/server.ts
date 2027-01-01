@@ -128,7 +128,7 @@ export interface McpOptions {
   copyGuard?: CopyGuard;
   listGate?: ListingGate;
   binLimits?: BinLimits;
-  /** SM1–SM12: optional meaning-search runtime backing MCP `ask`. */
+  /** SM1–SM13: optional meaning-search runtime backing MCP `ask`. */
   vec?: VecRuntime | null;
   /** CL5, CL14: notified when `/mcp` observes `store.too_new` so `/health/ready` flips to 503 immediately. */
   onTooNew?: () => void;

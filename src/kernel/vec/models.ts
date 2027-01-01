@@ -15,6 +15,8 @@ export interface ModelSpec {
   readonly sureMid: number | null;
   readonly sureMarginFloor: number | null;
   readonly sureMarginGap: number | null;
+  readonly doorMid: number | null;
+  readonly doorSpread: number | null;
   readonly license: "Apache-2.0" | "MIT";
 }
 
@@ -41,6 +43,8 @@ export const KNOWN_MODELS: Readonly<Record<string, ModelSpec>> = {
     sureMid: 0.55,
     sureMarginFloor: 0.35,
     sureMarginGap: 0.15,
+    doorMid: 0.55,
+    doorSpread: 0.064,
     license: "Apache-2.0",
   },
   "nomic-embed-text-v2-moe": {
@@ -53,6 +57,8 @@ export const KNOWN_MODELS: Readonly<Record<string, ModelSpec>> = {
     sureMid: null,
     sureMarginFloor: null,
     sureMarginGap: null,
+    doorMid: null,
+    doorSpread: null,
     license: "Apache-2.0",
   },
   "nomic-embed-text": {
@@ -65,6 +71,8 @@ export const KNOWN_MODELS: Readonly<Record<string, ModelSpec>> = {
     sureMid: null,
     sureMarginFloor: null,
     sureMarginGap: null,
+    doorMid: null,
+    doorSpread: null,
     license: "Apache-2.0",
   },
   "nomic-embed-text-v1.5": {
@@ -77,6 +85,8 @@ export const KNOWN_MODELS: Readonly<Record<string, ModelSpec>> = {
     sureMid: null,
     sureMarginFloor: null,
     sureMarginGap: null,
+    doorMid: null,
+    doorSpread: null,
     license: "Apache-2.0",
   },
   "multilingual-e5-small": {
@@ -89,6 +99,8 @@ export const KNOWN_MODELS: Readonly<Record<string, ModelSpec>> = {
     sureMid: null,
     sureMarginFloor: null,
     sureMarginGap: null,
+    doorMid: null,
+    doorSpread: null,
     license: "MIT",
   },
 };
@@ -104,6 +116,8 @@ export interface ResolvedModel {
   readonly sureMid: number | null;
   readonly sureMarginFloor: number | null;
   readonly sureMarginGap: number | null;
+  readonly doorMid: number | null;
+  readonly doorSpread: number | null;
 }
 
 function familyPrefixesFor(normalizedModelId: string): { readonly queryPrefix: string; readonly docPrefix: string } {
@@ -145,6 +159,8 @@ export function resolveModelSpec(modelId: string): ResolvedModel {
       sureMid: null,
       sureMarginFloor: null,
       sureMarginGap: null,
+      doorMid: null,
+      doorSpread: null,
     };
   }
   return {
@@ -158,6 +174,8 @@ export function resolveModelSpec(modelId: string): ResolvedModel {
     sureMid: spec.sureMid,
     sureMarginFloor: spec.sureMarginFloor,
     sureMarginGap: spec.sureMarginGap,
+    doorMid: spec.doorMid,
+    doorSpread: spec.doorSpread,
   };
 }
 
@@ -203,4 +221,49 @@ export function classifySure(
     }
   }
   return "low";
+}
+
+/**
+ * Standard normal upper-tail quantile `Phi^-1(1 - p)` via Abramowitz & Stegun 26.2.23
+ * rational approximation (valid for `p in (0, 0.5]`, error `< 4.5e-4`).
+ */
+export function normalUpperTailZ(p: number): number {
+  const clamped = Math.max(1e-12, Math.min(0.5, p));
+  const t = Math.sqrt(-2 * Math.log(clamped));
+  const num = 2.515517 + 0.802853 * t + 0.010328 * t * t;
+  const den = 1 + 1.432788 * t + 0.189269 * t * t + 0.001308 * t * t * t;
+  return t - num / den;
+}
+
+const NORMAL_Z_001 = normalUpperTailZ(0.01);
+
+/**
+ * SM13: extreme-value max-of-K door threshold adjustment for a note carrying `k` door rows.
+ * Returns `null` when uncalibrated or when `doorMid` is unavailable (fail closed).
+ */
+export function doorThresholdForK(doorMid: number | null, doorSpread: number | null, k: number): number | null {
+  if (doorMid === null || !Number.isFinite(doorMid) || !Number.isFinite(k)) return null;
+  const count = Math.max(1, Math.floor(k));
+  if (count <= 1 || doorSpread === null || !Number.isFinite(doorSpread) || doorSpread <= 0) {
+    return doorMid;
+  }
+  return doorMid + doorSpread * (normalUpperTailZ(0.01 / count) - NORMAL_Z_001);
+}
+
+/**
+ * SM4, SM13: certainty for a frontmatter `queries:` door hit using the max-of-K adjusted
+ * threshold. Always returns `"middling"` or `"low"` — a door alone can never reach `"high"`.
+ */
+export function classifyDoorSure(
+  score: number | null,
+  model: Pick<ResolvedModel, "calibrated"> & {
+    readonly doorMid?: number | null;
+    readonly doorSpread?: number | null;
+  },
+  doorCount: number,
+): "middling" | "low" {
+  if (!model.calibrated || score === null || !Number.isFinite(score)) return "low";
+  const threshold = doorThresholdForK(model.doorMid ?? null, model.doorSpread ?? null, doorCount);
+  if (threshold === null || !Number.isFinite(threshold)) return "low";
+  return score >= threshold ? "middling" : "low";
 }

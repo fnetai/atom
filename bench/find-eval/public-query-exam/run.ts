@@ -166,6 +166,8 @@ export async function runPublicQueryExam(opts: { readonly maxQueries?: number; r
       sure_mid: manifest.calibration.calibrated ? manifest.calibration.sureMid : null,
       sure_margin_floor: null,
       sure_margin_gap: null,
+      door_mid: manifest.calibration.calibrated ? (manifest.calibration.doorMid ?? null) : null,
+      door_spread: manifest.calibration.calibrated ? (manifest.calibration.doorSpread ?? null) : null,
       calibrated: manifest.calibration.calibrated,
     };
     await kernel.vecSetModel(modelState);
@@ -244,6 +246,8 @@ export async function runPublicQueryExam(opts: { readonly maxQueries?: number; r
           sureMid: modelState.sure_mid,
           sureMarginFloor: modelState.sure_margin_floor ?? null,
           sureMarginGap: modelState.sure_margin_gap ?? null,
+          doorMid: modelState.door_mid ?? null,
+          doorSpread: modelState.door_spread ?? null,
           vectorScan: "TypeScript",
         };
       },

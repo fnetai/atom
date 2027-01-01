@@ -1,4 +1,4 @@
-// SM1 to SM10, GR6, SR11, SR12, SR14, SR15, SR16, W11, W14, AG2, AG3, MC8:
+// SM1 to SM13, GR6, SR11, SR12, SR14, SR15, SR16, W11, W14, AG2, AG3, MC8:
 // `POST /api/v1/ask` and MCP `ask` shared execution.
 //
 // Two-phase design (SM6):
@@ -23,8 +23,8 @@ import {
 import { cutPassages, PASSAGE_MAX_CP, PASSAGE_TEXT_BYTES_MAX, verifyPassageInCut, type CutDocumentResult, type CutPassage } from "../../kernel/passages";
 import { SEPARATOR } from "../../kernel/rules";
 import { drawSearchBudget, parseStrictIsoTimestamp, searchBounds } from "../../kernel/search-rank";
-import { cutUtf8, isMarkdownAtomType, projectFieldsText, type SearchPath } from "../../kernel/text";
-import { classifySure, type SureLevel } from "../../kernel/vec/models";
+import { cutUtf8, isMarkdownAtomType, type SearchPath } from "../../kernel/text";
+import { classifyDoorSure, classifySure, doorThresholdForK, type SureLevel } from "../../kernel/vec/models";
 import { unpackQuantizedVec, type QuantizedVec } from "../../kernel/vec/quantize";
 import type { VecRowRecord } from "../../kernel/vec-store";
 import type { AgentReads } from "../agents/reads";
@@ -120,13 +120,13 @@ function readFieldValue(doc: Record<string, unknown>, parts: readonly string[]):
 }
 
 function cutAtomField(doc: JsonObject, atomType: string, path: SearchPath): CutDocumentResult | null {
+  // SM13: never return or score raw frontmatter `fields` passages (including legacy Format 19 rows).
+  if (path.kind === "fields") return null;
   const raw = readFieldValue(doc as Record<string, unknown>, path.parts);
   if (raw === undefined) return null;
   let fieldText = "";
   if (path.kind === "string") {
     if (typeof raw === "string" && raw.length > 0) fieldText = raw;
-  } else if (path.kind === "fields") {
-    fieldText = projectFieldsText(raw);
   } else if (Array.isArray(raw)) {
     const lines: string[] = [];
     for (const item of raw) {
@@ -233,6 +233,7 @@ interface CombinedCandidate {
   startU16: number;
   endU16: number;
   score: number | null;
+  rankScore: number | null;
   bm25: number;
   sure: SureLevel;
   found_by: AskFoundBy;
@@ -429,7 +430,7 @@ async function readAskRelated(
   return out;
 }
 
-/** SM1 to SM10, GR6: executes one complete `ask` request (zero DB locks across network waits). */
+/** SM1 to SM13, GR6: executes one complete `ask` request (zero DB locks across network waits). */
 export async function runAsk(
   kernel: Kernel,
   vec: VecRuntime | null | undefined,
@@ -666,6 +667,7 @@ export async function runAsk(
         atomVecRows.some(
           r =>
             r.kind === "passage" &&
+            r.pathKey !== "fields" &&
             r.gen === emb.gen &&
             bytesEqual(r.contentHash, h.contentHash!),
         );
@@ -681,6 +683,7 @@ export async function runAsk(
         startU16: h.startU16,
         endU16: h.endU16,
         score: null,
+        rankScore: null,
         bm25: h.bm25,
         sure: h.sure,
         found_by: "words",
@@ -805,15 +808,29 @@ export async function runAsk(
 
           let chosenPassage: CutPassage | null = null;
           let finalScore: number = hit.score;
+          let rankScore: number | null = hit.score;
+          let bodyScoreForMargin: number | null = null;
           let isQuestionMatch = false;
           let usedOpeningFallback = false;
+          let mSure: SureLevel;
 
           if (hit.kind === "passage") {
             chosenPassage = verifyPassageInCut(cut, row.startU16, row.endU16, row.contentHash);
             if (!chosenPassage) continue; // SM6: stale content_hash dropped.
+            bodyScoreForMargin = hit.score;
+            rankScore = finalScore;
+            mSure = classifySure(finalScore, {
+              calibrated: emb.calibrated,
+              sureHigh: emb.sureHigh,
+              sureMid: emb.sureMid,
+            });
           } else {
-            // SM4: `kind = 'question'` hit scores live `kind = 'passage'` rows and returns the best one
-            // (opening passage fallback if none), capped at `"middling"` certainty.
+            // SM4, SM13: `kind = 'question'` door hit aligns the door score onto the body scale
+            // using `max(0, doorMid(K) - sureMid)` for ranking (`rankScore`), returns honest raw
+            // `max(bestBodyScore, doorScore)` in `score`, always returns the best live body
+            // passage (opening fallback if none), classifies door certainty via the public
+            // max-of-K threshold, and caps door-only certainty at `"middling"` (never `"high"`).
+            // Margin lift remains body-only.
             isQuestionMatch = true;
             let bestScore = -Infinity;
             let bestPassage: CutPassage | null = null;
@@ -831,48 +848,71 @@ export async function runAsk(
                 bestPassage = liveP;
               }
             }
+            let doorCount = 0;
+            for (const r of atomRows) {
+              if (r.kind === "question" && r.gen === emb.gen) doorCount++;
+            }
+            const doorMidK = emb.calibrated
+              ? doorThresholdForK(emb.doorMid, emb.doorSpread, doorCount)
+              : null;
+            const doorCalibrated = emb.calibrated && doorMidK !== null && emb.sureMid !== null;
+            const doorShift = doorCalibrated ? Math.max(0, doorMidK - emb.sureMid) : 0;
+            const adjustedDoorScore = hit.score - doorShift;
             if (bestPassage !== null) {
               chosenPassage = bestPassage;
-              finalScore = bestScore;
+              finalScore = Math.max(bestScore, hit.score);
+              rankScore = !emb.calibrated || doorCalibrated ? Math.max(bestScore, adjustedDoorScore) : bestScore;
+              bodyScoreForMargin = bestScore;
+              const bodySure = classifySure(bestScore, {
+                calibrated: emb.calibrated,
+                sureHigh: emb.sureHigh,
+                sureMid: emb.sureMid,
+              });
+              const doorSure = classifyDoorSure(
+                hit.score,
+                { calibrated: emb.calibrated, doorMid: emb.doorMid, doorSpread: emb.doorSpread },
+                doorCount,
+              );
+              mSure = maxSure(bodySure, doorSure);
+              if (mSure === "high") mSure = "middling";
             } else {
               chosenPassage = cut.passages[0] ?? null;
               finalScore = hit.score;
+              rankScore = !emb.calibrated || doorCalibrated ? adjustedDoorScore : null;
+              bodyScoreForMargin = null;
               usedOpeningFallback = true;
+              mSure = "low";
             }
             if (!chosenPassage) continue;
           }
 
-          let mSure: SureLevel = classifySure(finalScore, {
-            calibrated: emb.calibrated,
-            sureHigh: emb.sureHigh,
-            sureMid: emb.sureMid,
-          });
-          if (isQuestionMatch && mSure === "high") mSure = "middling";
-          if (isQuestionMatch && usedOpeningFallback) {
-            mSure = "low";
-          }
-
           const k = passageKey(pm.id, chosenPassage.startU16, chosenPassage.endU16);
           const existing = candidates.get(k);
-          if (!usedOpeningFallback) {
+          if (!usedOpeningFallback && bodyScoreForMargin !== null) {
             const prevAtomScore = bestMeaningScoreByAtom.get(pm.id);
-            if (prevAtomScore === undefined || finalScore > prevAtomScore) {
-              bestMeaningScoreByAtom.set(pm.id, finalScore);
+            if (prevAtomScore === undefined || bodyScoreForMargin > prevAtomScore) {
+              bestMeaningScoreByAtom.set(pm.id, bodyScoreForMargin);
             }
           }
           if (existing !== undefined) {
             existing.fromMeaning = true;
             existing.hasLiveVec = true;
             existing.score = existing.score === null ? finalScore : Math.max(existing.score, finalScore);
+            existing.rankScore =
+              rankScore === null
+                ? existing.rankScore
+                : existing.rankScore === null
+                  ? rankScore
+                  : Math.max(existing.rankScore, rankScore);
             existing.found_by = existing.fromWords
               ? "both"
               : existing.isQuestionMatch && isQuestionMatch
                 ? "question"
                 : "meaning";
             existing.isQuestionMatch = existing.isQuestionMatch && isQuestionMatch;
-            if (!usedOpeningFallback) {
+            if (!usedOpeningFallback && bodyScoreForMargin !== null) {
               existing.marginScore =
-                existing.marginScore === null ? finalScore : Math.max(existing.marginScore, finalScore);
+                existing.marginScore === null ? bodyScoreForMargin : Math.max(existing.marginScore, bodyScoreForMargin);
             }
             existing.sure = maxSure(existing.sure, mSure);
           } else {
@@ -887,6 +927,7 @@ export async function runAsk(
               startU16: chosenPassage.startU16,
               endU16: chosenPassage.endU16,
               score: finalScore,
+              rankScore,
               bm25: 0,
               sure: mSure,
               found_by: isQuestionMatch ? "question" : "meaning",
@@ -899,7 +940,7 @@ export async function runAsk(
               fromWords: false,
               fromMeaning: true,
               isQuestionMatch,
-              marginScore: usedOpeningFallback ? null : finalScore,
+              marginScore: bodyScoreForMargin,
             });
           }
 
@@ -1020,11 +1061,13 @@ export async function runAsk(
       if (na !== nb) return na ? -1 : 1;
       // Within same certainty and sub-tier:
       const ta = tierOf(a);
-      if (a.sure === "high" && ta === 1) return (b.score ?? -Infinity) - (a.score ?? -Infinity);
-      if (a.sure === "middling" && ta === 2) return (b.score ?? -Infinity) - (a.score ?? -Infinity);
-      if (a.sure === "low" && ta === 1) return (b.score ?? -Infinity) - (a.score ?? -Infinity);
+      const rb = b.rankScore ?? -Infinity;
+      const ra = a.rankScore ?? -Infinity;
+      if (a.sure === "high" && ta === 1 && rb !== ra) return rb - ra;
+      if (a.sure === "middling" && ta === 2 && rb !== ra) return rb - ra;
+      if (a.sure === "low" && ta === 1 && rb !== ra) return rb - ra;
       if (a.bm25 !== b.bm25) return b.bm25 - a.bm25;
-      if ((b.score ?? -Infinity) !== (a.score ?? -Infinity)) return (b.score ?? -Infinity) - (a.score ?? -Infinity);
+      if (rb !== ra) return rb - ra;
       if (a.updated_at < b.updated_at) return 1;
       if (a.updated_at > b.updated_at) return -1;
       if (a.id < b.id) return -1;
@@ -1032,7 +1075,7 @@ export async function runAsk(
       return a.startU16 - b.startU16;
     });
 
-    // Enforce <= 2 passages per atom and slice to `limit`.
+    // Enforce <= 1 passage per atom (`SM2c`, `SM13`) and slice to `limit`.
     const picked: CombinedCandidate[] = [];
     const perAtom = new Map<Id, number>();
     for (const c of sorted) {

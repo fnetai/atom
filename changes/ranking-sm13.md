@@ -1,0 +1,3 @@
+- `ask` answers now always show body text instead of raw frontmatter (`tags`, `queries`, or `summary`), while still matching notes by `date`, `from`, and `state`.
+- Each note appears at most once in an `ask` answer, leaving room for more distinct notes in the top results.
+- Frontmatter `queries:` doors now count toward ranking using a threshold-aligned max-of-K door calibration, while never marking a door-only match as `high`.

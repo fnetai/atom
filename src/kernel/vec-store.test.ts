@@ -605,6 +605,20 @@ describe("Format 19 SQLite schema, write-tx gate, diffing, backfill, delete, pru
         sure_margin_floor: null,
         sure_margin_gap: null,
       });
+      expect(parseVecModelState(JSON.stringify({ ...base, door_mid: 0.55 }))).toBeNull();
+      expect(parseVecModelState(JSON.stringify({ ...base, door_mid: 0.55, door_spread: null }))).toBeNull();
+      expect(parseVecModelState(JSON.stringify({ ...base, door_mid: 1.5, door_spread: 0.05 }))).toBeNull();
+      expect(parseVecModelState(JSON.stringify({ ...base, door_mid: 0.55, door_spread: -0.01 }))).toBeNull();
+      expect(parseVecModelState(JSON.stringify({ ...base, door_mid: 0.55, door_spread: 1.5 }))).toBeNull();
+      expect(parseVecModelState(JSON.stringify(base))?.door_mid).toBeUndefined();
+      expect(parseVecModelState(serializeVecModelState({ ...base, door_mid: 0.55, door_spread: 0.064 }))).toMatchObject({
+        door_mid: 0.55,
+        door_spread: 0.064,
+      });
+      expect(parseVecModelState(serializeVecModelState({ ...base, door_mid: null, door_spread: null }))).toMatchObject({
+        door_mid: null,
+        door_spread: null,
+      });
 
       // Searchable -> non-searchable type change on an atom WITH existing vectors must still enqueue so vecWriteAtom cleans it up.
       const typesRow = (await t.kernel.byUrn("types"))!;

@@ -15,8 +15,8 @@
 import type { Id, JsonObject } from "../../contract/model";
 import { englishFormsOf, ftsSlotQueryOf, pgTsSlotQueryOf, type EnglishFormSlot } from "./english";
 import { fold, strip, wordsOf } from "./fold";
-import { cutPassages, PASSAGE_TEXT_BYTES_MAX } from "./passages";
-import { cutUtf8, isMarkdownAtomType, projectFieldsText, type SearchPath } from "./text";
+import { cutPassages, formatBodyMetaValues, PASSAGE_TEXT_BYTES_MAX } from "./passages";
+import { cutUtf8, isMarkdownAtomType, type SearchPath } from "./text";
 
 /** SM2a: maximum code points accepted for an `ask` question. */
 export const ASK_QUESTION_MAX_CP = 1_000;
@@ -27,8 +27,8 @@ export const ASK_CONTENT_WORDS_MAX = 12;
 /** SM5a: per-word posting cap on the wide road (`> 20,000` places). */
 export const ASK_PER_WORD_LIMIT = 2_000;
 
-/** SM2c: maximum passages returned per atom. */
-export const ASK_PASSAGES_PER_ATOM_MAX = 2;
+/** SM2c, SM13: maximum passages returned per atom. */
+export const ASK_PASSAGES_PER_ATOM_MAX = 1;
 
 /**
  * Internal kernel result cap for `askWordSearchAs` so `ask` RRF fusion can pull more than `10`
@@ -232,14 +232,14 @@ function extractCandidatePassages(atom: AskWordCandidateDoc): Array<{ heading: s
 
   for (const path of atom.paths) {
     if (remainingBytes <= 0) break;
+    // SM13: never emit raw frontmatter `fields` passages; date/from/state match beside body passages only.
+    if (path.kind === "fields") continue;
     const rawValue = readFieldValue(atom.doc as Record<string, unknown>, path.parts);
     if (rawValue === undefined) continue;
 
     let fieldText = "";
     if (path.kind === "string") {
       if (typeof rawValue === "string" && rawValue.length > 0) fieldText = rawValue;
-    } else if (path.kind === "fields") {
-      fieldText = projectFieldsText(rawValue);
     } else if (Array.isArray(rawValue)) {
       const lines: string[] = [];
       for (const item of rawValue) {
@@ -273,7 +273,7 @@ function extractCandidatePassages(atom: AskWordCandidateDoc): Array<{ heading: s
 
 /**
  * Ranks caller-visible candidate docs into heading passages using local BM25 over ONLY the
- * caller's read passages (`SR16`), applying `SM3` words certainty and `<= 2` passages per atom.
+ * caller's read passages (`SR16`), applying `SM3` words certainty and `<= ASK_PASSAGES_PER_ATOM_MAX` (`1`) passage per atom.
  */
 export function rankAskWordPassages(
   candidates: readonly AskWordCandidateDoc[],
@@ -313,6 +313,9 @@ export function rankAskWordPassages(
     const nameHits = countSlotMatches(nameTokens, plan.slots);
     const nameHoldsAllWords = nameHits.every(c => c > 0);
     const nameHasSingleWord = plan.slots.length === 1 && nameHits[0]! > 0;
+    const metaValues = isMarkdownAtomType(atom.type) ? formatBodyMetaValues(atom.doc) : "";
+    const metaTokens = metaValues.length > 0 ? wordsOf(strip(metaValues)) : [];
+    const metaHits = metaTokens.length > 0 ? countSlotMatches(metaTokens, plan.slots) : null;
     const rawPassages = extractCandidatePassages(atom);
 
     if (rawPassages.length === 0) {
@@ -348,7 +351,8 @@ export function rankAskWordPassages(
       const headingTokens = wordsOf(strip(p.heading));
       const bodyTokens = wordsOf(strip(p.text));
       const headingHits = countSlotMatches(headingTokens, plan.slots);
-      const bodyHits = countSlotMatches(bodyTokens, plan.slots);
+      const rawBodyHits = countSlotMatches(bodyTokens, plan.slots);
+      const bodyHits = metaHits ? rawBodyHits.map((c, idx) => c + metaHits[idx]!) : rawBodyHits;
       let matchedAny = 0;
       let matchedInPassage = 0;
       for (let i = 0; i < plan.slots.length; i++) {
@@ -374,7 +378,7 @@ export function rankAskWordPassages(
           1,
           nameTokens.length * BM25_NAME_WEIGHT +
             headingTokens.length * BM25_HEADING_WEIGHT +
-            bodyTokens.length * BM25_BODY_WEIGHT,
+            (bodyTokens.length + metaTokens.length) * BM25_BODY_WEIGHT,
         ),
         nameHoldsAllWords,
         allWordsInPassage: matchedInPassage === plan.slots.length,

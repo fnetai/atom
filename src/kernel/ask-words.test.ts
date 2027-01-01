@@ -119,7 +119,7 @@ describe("ask-words pure planner and BM25 scorer (SM3, SM5a)", () => {
     expect(oneHits.find(h => h.id === "inName")?.sure).toBe("middling");
   });
 
-  test("strips frontmatter queries:, skips link-only bullet lists, and caps at 2 passages per atom", () => {
+  test("strips frontmatter queries:, skips link-only bullet lists, and caps at 1 passage per atom", () => {
     const plan = extractAskWordPlan("tulip garden maintenance schedule");
     const paths = [{ name: "text", parts: ["text"], kind: "string" as const }];
     const md = [
@@ -155,9 +155,59 @@ describe("ask-words pure planner and BM25 scorer (SM3, SM5a)", () => {
       plan,
       { limit: 10 },
     );
-    expect(hits.length).toBe(2);
+    expect(hits.length).toBe(1);
     expect(hits.every(h => !h.text.includes("secret query line"))).toBe(true);
     expect(hits.every(h => h.heading !== "Links")).toBe(true);
+  });
+
+  test("SM13: skips raw fields passages while matching date/from/state metadata beside body passages only", () => {
+    const paths = [
+      { name: "fields", parts: ["fields"], kind: "fields" as const },
+      { name: "text", parts: ["text"], kind: "string" as const },
+    ];
+    const doc = {
+      name: "StatusNote.md",
+      type: "atom.file.markdown",
+      text: "# Body\nQuarterly launch checklist for the mobile client.",
+      fields: {
+        tags: ["secret-tag-only"],
+        queries: ["raw frontmatter query only"],
+        summary: "raw summary only",
+        date: "2027-03-14",
+        from: "Elena",
+        state: "approved",
+      },
+    };
+
+    // Raw tags/queries/summary in `doc.fields` never produce a passage hit.
+    const tagHits = rankAskWordPassages(
+      [{ id: "n1", path: ["u", "n1"], name: doc.name, type: doc.type, updated_at: "2027-01-01T00:00:00.000Z", doc, paths, nameEqualsQuestion: false }],
+      extractAskWordPlan("secret-tag-only"),
+      { limit: 5 },
+    );
+    expect(tagHits).toEqual([]);
+
+    // `date`, `from`, and `state` match body passages without leaking metadata text into `hit.text`.
+    const metaHits = rankAskWordPassages(
+      [{ id: "n1", path: ["u", "n1"], name: doc.name, type: doc.type, updated_at: "2027-01-01T00:00:00.000Z", doc, paths, nameEqualsQuestion: false }],
+      extractAskWordPlan("Elena approved launch"),
+      { limit: 5 },
+    );
+    expect(metaHits.length).toBe(1);
+    expect(metaHits[0]!.heading).toBe("Body");
+    expect(metaHits[0]!.text).toContain("Quarterly launch checklist");
+    expect(metaHits[0]!.text).not.toContain("Elena");
+    expect(metaHits[0]!.text).not.toContain("approved");
+    expect(metaHits[0]!.text).not.toContain("secret-tag-only");
+    expect(metaHits[0]!.allWordsInPassage).toBe(true);
+
+    // Literal frontmatter key labels (`date`, `state`) never trigger false BM25 hits on body passages.
+    const keyLabelHits = rankAskWordPassages(
+      [{ id: "n1", path: ["u", "n1"], name: doc.name, type: doc.type, updated_at: "2027-01-01T00:00:00.000Z", doc, paths, nameEqualsQuestion: false }],
+      extractAskWordPlan("date state"),
+      { limit: 5 },
+    );
+    expect(keyLabelHits).toEqual([]);
   });
 
   test("keeps content-like words (two, work, find, keep) so short questions keep >=2 words for middling", () => {

@@ -51,19 +51,19 @@ describe("SM17 public-docs offline query exam", () => {
         `heads=${report.head_slots}/${report.total_slots} distinct=${report.distinct_mean}`,
     );
 
-    // Baseline floors measured on origin/main @ 1b463eb7 (embeddinggemma-2:latest, 768d, q@24)
-    // after adding multi-doc labels to d09/dp08 and exact frontmatter head_slots matching:
-    //   answerable(49): first=34, top3=46, top5=48, ns=9, cw1=11, acw=29
-    //   unanswerable(7): ns=6, cw1=1, acw=1
-    //   weakest: symptom (4/5/7), heads=46/280 (r1=8), distinct_mean=3.38
-    // Raise these floors as ranking, calibration, and graph changes improve retrieval.
+    // One-way floors raised after SM13 (fields removed, date/from/state on body, 1 passage/note,
+    // threshold-aligned max-of-K door ranking):
+    //   before (Commit 1 abba6c9a, 1b463eb7): ans=34/46/48 ns=9 cw1=11 acw=29 | un_ns=6/7 un_cw=1 | weak=symptom(4/5/7) | heads=46/280 (r1=8) distinct=3.38
+    //   after  (SM13, embeddinggemma-2:latest, 768d, q@24): ans=34/47/48 ns=9 cw1=9 acw=29 | un_ns=6/7 un_cw=1 | weak=fragment(3/6/7) | heads=0/280 (r1=0) distinct=5.00
     expect(report.answerable.first!).toBeGreaterThanOrEqual(34);
-    expect(report.answerable.top3!).toBeGreaterThanOrEqual(46);
+    expect(report.answerable.top3!).toBeGreaterThanOrEqual(47);
     expect(report.answerable.top5!).toBeGreaterThanOrEqual(48);
-    expect(report.answerable.cw_top1).toBeLessThanOrEqual(11);
+    expect(report.answerable.cw_top1).toBeLessThanOrEqual(9);
     expect(report.answerable.any_cw).toBeLessThanOrEqual(29);
     expect(report.unanswerable.cw_top1).toBeLessThanOrEqual(1);
-    expect(report.weakest_register.top5).toBeGreaterThanOrEqual(6);
-    expect(report.distinct_mean).toBeGreaterThanOrEqual(3.3);
+    expect(report.weakest_register.top5).toBeGreaterThanOrEqual(7);
+    expect(report.head_slots).toBe(0);
+    expect(report.head_at_rank1).toBe(0);
+    expect(report.distinct_mean).toBeGreaterThanOrEqual(4.9);
   });
 });
