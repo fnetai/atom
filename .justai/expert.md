@@ -90,7 +90,7 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 
 | Document | Holds |
 | --- | --- |
-| `plan/find-anything.md` | Single-store plan for Epic #233 (tree, words, optional meaning, relations, `ask`, `#![no_std]` Rust `bun:ffi` scan, Qdrant source findings and deferral trigger, model trial and disk/RAM estimates, and staged PR sequence a–g) |
+| `plan/find-anything.md` | Single-store plan for Epic #233 (tree, words, optional meaning, relations, `query`, `#![no_std]` Rust `bun:ffi` scan, Qdrant source findings and deferral trigger, model trial and disk/RAM estimates, and staged PR sequence a–g) |
 | `plan/processes.md` | Design, kept by the owner, of avioos as what starts, follows and ends trees of processes: records, the whole tree and not only the group, ending in order, limits, output, services that stay, what a crash left; where Flownet stops and Atom starts; what Linux and macOS do not allow; parts in order |
 | `plan/store-and-repositories.md` | Design of the package store ("Store") and its repositories (a package store is fed by the repositories it binds, never by another package store; trust per repository pinned to its key; TUF-style signed versions and freshness reusing DI7's key pattern; manifest and contribution points; threat model, revocation, policy, audit; staged plan) |
 
