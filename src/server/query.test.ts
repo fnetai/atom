@@ -1,5 +1,5 @@
-// SM1 to SM13, GR6, SR14, SR15, SR16, MC8, MC9, W11: end-to-end tests for `POST /api/v1/ask`,
-// MCP `ask`, certainty-first combining, caller-scoped `catching_up`, `SM4` `queries:`, `SM6`/`SM10`
+// SM1 to SM13, GR6, SR14, SR15, SR16, MC8, MC9, W11: end-to-end tests for `POST /api/v1/query`,
+// MCP `query`, certainty-first combining, caller-scoped `catching_up`, `SM4` `queries:`, `SM6`/`SM10`
 // live verification, `GR6` `related`, auth/bans/rate-limits/framing, and SQLite/PostgreSQL parity.
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -23,10 +23,10 @@ import { SECRET_FOLDERS } from "./atoms";
 import type { Asker, Scope } from "./asker";
 import { prepareFileDoc } from "./files/prepare";
 import { SIGN_IN_SETTINGS_URN } from "./mcp/bans";
-import { frameAskPayload, LIST_LIMIT_BYTES } from "./mcp/frame";
+import { frameQueryPayload, LIST_LIMIT_BYTES } from "./mcp/frame";
 import { ALL_TOOLS } from "./mcp/tools";
 import { guardOf } from "./secrets";
-import { runAsk, type AskOutcome } from "./search/ask";
+import { runQuery, type QueryOutcome } from "./search/query";
 import { loadSeedFresh } from "./seed/upgrade";
 import { makeToken } from "./store/tokens";
 import { standingAskers } from "./testing/askers";
@@ -312,7 +312,7 @@ async function setupServerWithTestAskers(options: {
       if (opts.guard !== false) headers["x-atom-guard"] = guardOf(app.gate.key, opts.session);
     }
     if (opts.token !== undefined) headers["x-test-token"] = JSON.stringify(opts.token);
-    const res = await fetch(`http://127.0.0.1:${app.port}/api/v1/ask`, {
+    const res = await fetch(`http://127.0.0.1:${app.port}/api/v1/query`, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
@@ -439,8 +439,8 @@ async function runCoreAskParitySuite(
     },
     rootId,
   );
-  const offOut = await runAsk(kernel, vec, aliceAsker, {
-    question: "certificates rotation schedule",
+  const offOut = await runQuery(kernel, vec, aliceAsker, {
+    query: "certificates rotation schedule",
     under: folder.id,
     excludeSignIn: true,
   });
@@ -484,8 +484,8 @@ async function runCoreAskParitySuite(
     rootId,
   );
   // Keep `freshNote` unembedded (in vec_queue).
-  const catchOut = await runAsk(kernel, vec, aliceAsker, {
-    question: "target_q postgresql replica failover runbook",
+  const catchOut = await runQuery(kernel, vec, aliceAsker, {
+    query: "target_q postgresql replica failover runbook",
     limit: 5,
     under: folder.id,
     excludeSignIn: true,
@@ -518,8 +518,8 @@ async function runCoreAskParitySuite(
       hits: [{ atomId: qNote.id, chunkIdx: qRow.chunkNo, kind: "question", seq: qState.seq, score: 0.92, gen, segmentIndex: 0, slotIndex: 0 }],
     }),
   };
-  const qOut = await runAsk(kernel, qOnlyVec, aliceAsker, {
-    question: "target_q unrelated phrasing",
+  const qOut = await runQuery(kernel, qOnlyVec, aliceAsker, {
+    query: "target_q unrelated phrasing",
     limit: 5,
     under: folder.id,
     excludeSignIn: true,
@@ -528,7 +528,7 @@ async function runCoreAskParitySuite(
   expect(qHit).toBeDefined();
   expect(qHit!.names.length).toBe(qHit!.path.length);
   expect(qHit!.names.slice(-2)).toEqual(["ParityAsk", "Failover Guide"]);
-  expect(qHit!.found_by).toBe("question");
+  expect(qHit!.found_by).toBe("queries");
   expect(qHit!.heading).toBe("Second");
   expect(qHit!.text).not.toContain("secret frontmatter trigger");
   expect(["low", "middling"]).toContain(qHit!.sure);
@@ -542,8 +542,8 @@ async function runCoreAskParitySuite(
     vecOfPassage: () => [1, 0, 0, 0, 0, 0, 0, 0],
     corruptPassageHash: true,
   });
-  const staleOut = await runAsk(kernel, vec, aliceAsker, {
-    question: "target_q xyzzy",
+  const staleOut = await runQuery(kernel, vec, aliceAsker, {
+    query: "target_q xyzzy",
     limit: 10,
     under: folder.id,
     excludeSignIn: true,
@@ -566,8 +566,8 @@ async function runCoreAskParitySuite(
       { kind: "link", anchor_key: "visiblelinked", to_id: visNeighbor.id },
     ],
   });
-  const relOut = await runAsk(kernel, vec, aliceAsker, {
-    question: "certificates rotation",
+  const relOut = await runQuery(kernel, vec, aliceAsker, {
+    query: "certificates rotation",
     limit: 5,
     under: folder.id,
     excludeSignIn: true,
@@ -606,8 +606,8 @@ async function runCoreAskParitySuite(
     filler: { quietMs: 3_600_000, noteRestMs: 3_600_000, backfillRestMs: 3_600_000, statsCacheMs: 0 },
   });
   cleanups.push(() => freshVec.stop());
-  const preOut = await runAsk(kernel, freshVec, rootAsker, {
-    question: "target_q zephyr xylophone",
+  const preOut = await runQuery(kernel, freshVec, rootAsker, {
+    query: "target_q zephyr xylophone",
     limit: 5,
     under: preFolder.id,
     excludeSignIn: true,
@@ -658,8 +658,8 @@ async function runCoreAskParitySuite(
   });
   cleanups.push(() => midVec.stop());
   try {
-    const midOut = await runAsk(kernel, midVec, rootAsker, {
-      question: "target_q zephyr xylophone",
+    const midOut = await runQuery(kernel, midVec, rootAsker, {
+      query: "target_q zephyr xylophone",
       limit: 5,
       under: midFolder.id,
       excludeSignIn: true,
@@ -675,7 +675,7 @@ async function runCoreAskParitySuite(
   }
 }
 
-describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
+describe("POST /api/v1/query and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
   test("words-only mode (meaning: off), <= 1 passage per atom, type present, nothing_sure and MCP prefix", async () => {
     const { app, rootId, userdirs, callAsk } = await setupServerWithTestAskers();
     const folder = await app.kernel.create({ parent_id: userdirs.id, doc: { name: "Docs", type: "atom.folder" } }, rootId);
@@ -691,7 +691,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     ].join("\n");
     await app.kernel.create({ parent_id: folder.id, doc: { name: "Ingress", type: "atom.file.markdown", text: md } }, rootId);
 
-    const res = await callAsk({ question: "kubernetes ingress", limit: 5 }, { as: rootId, session: "s-root" });
+    const res = await callAsk({ query: "kubernetes ingress", limit: 5 }, { as: rootId, session: "s-root" });
     expect(res.status).toBe(200);
     expect(res.body.meaning).toBe("off");
     expect(res.body.calibrated).toBe(false);
@@ -704,15 +704,15 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     }
 
     // Empty question match sets nothing_sure: true.
-    const miss = await callAsk({ question: "unobtainium xylophone zzz" }, { as: rootId, session: "s-root" });
+    const miss = await callAsk({ query: "unobtainium xylophone zzz" }, { as: rootId, session: "s-root" });
     expect(miss.status).toBe(200);
     expect(miss.body.passages).toEqual([]);
     expect(miss.body.nothing_sure).toBe(true);
 
-    // MCP `ask` description and "Nothing sure was found." prefix on `nothing_sure`.
-    const askDef = ALL_TOOLS.find(t => t.name === "ask")!;
+    // MCP `query` description and "Nothing sure was found." prefix on `nothing_sure`.
+    const askDef = ALL_TOOLS.find(t => t.name === "query")!;
     expect(askDef.description).toBe(
-      "Ask a question in your own words and get the passages from the notes and documents here that answer it, each with its place. Start here when you want to KNOW something; use atom_search when you know the name or the exact words. Every passage says how closely it matches the question (high, middling, low), not whether it is true. If nothing_sure is true, say that nothing certain was found instead of guessing. Read the whole note with atom_get when a passage is not enough.",
+      "Query notes and documents in your own words (a question, symptom, phrase, error, or keywords) and get the passages that match, each with its place. Start here when you want to find something by meaning or topic; use atom_search when you know the name or exact words. Every passage says how closely it matches the query (high, middling, low), not whether it is true. If nothing_sure is true, say that nothing certain was found instead of guessing. Read the whole note with atom_get when a passage is not enough.",
     );
 
     const tok = await issueRealToken(app, rootId, { permissions: ["atom.get", "atom.list"] });
@@ -722,11 +722,26 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
       clientInfo: { name: "ask-test", version: "1.0" },
     });
     const sid = init.headers.get("mcp-session-id")!;
-    const mcpMiss = await mcpCall(app, tok, "tools/call", { name: "ask", arguments: { question: "unobtainium xylophone zzz" } }, sid);
+    const mcpMiss = await mcpCall(app, tok, "tools/call", { name: "query", arguments: { query: "unobtainium xylophone zzz" } }, sid);
     expect(mcpMiss.status).toBe(200);
     expect(mcpMiss.body.result.isError).toBe(false);
     expect(mcpMiss.body.result.content[0].text.startsWith("Nothing sure was found.")).toBe(true);
     expect(mcpMiss.body.result.structuredContent.trusted.nothing_sure).toBe(true);
+
+    // SM14: one cut, zero alias — old `/api/v1/ask`, old MCP `"ask"`, and old `question` field are refused.
+    const oldRouteRes = await fetch(`http://127.0.0.1:${app.port}/api/v1/ask`, {
+      method: "POST",
+      headers: { host: `localhost:${app.port}`, "content-type": "application/json", "x-test-as": rootId, "x-test-session": "s-root", "x-atom-guard": guardOf(app.gate.key, "s-root") },
+      body: JSON.stringify({ query: "kubernetes" }),
+    });
+    expect(oldRouteRes.status).toBe(404);
+    const oldFieldRes = await callAsk({ question: "kubernetes" } as unknown as Record<string, unknown>, { as: rootId, session: "s-root" });
+    expect(oldFieldRes.status).toBe(400);
+    expect(oldFieldRes.body.error).toBe("input.invalid");
+    const mcpOldName = await mcpCall(app, tok, "tools/call", { name: "ask", arguments: { query: "kubernetes" } }, sid);
+    expect(mcpOldName.body.error?.code ?? (mcpOldName.body.result?.isError ? -32602 : 0)).toBeLessThan(0);
+    const mcpOldField = await mcpCall(app, tok, "tools/call", { name: "query", arguments: { question: "kubernetes" } }, sid);
+    expect(mcpOldField.body.error?.code).toBe(-32602);
   });
 
   test("unembedded new note (3 of 4 words) beats 10 weak-meaning older notes and reports catching_up; stale edited note gets same boost", async () => {
@@ -772,7 +787,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     );
 
     const res = await callAsk(
-      { question: "target_q automatic backup rotation schedule", limit: 5, under: folder.id },
+      { query: "target_q automatic backup rotation schedule", limit: 5, under: folder.id },
       { as: rootId, session: "s-root" },
     );
     expect(res.status).toBe(200);
@@ -799,7 +814,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
       rootId,
     );
     const resEdited = await callAsk(
-      { question: "target_q ledger reconciliation audit", limit: 5, under: folder.id },
+      { query: "target_q ledger reconciliation audit", limit: 5, under: folder.id },
       { as: rootId, session: "s-root" },
     );
     expect(resEdited.status).toBe(200);
@@ -870,7 +885,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     await seedExactAtomVec(app.kernel, lowEmbWord.id, gen, "One mention of turbine in body.", { vecOfPassage: () => [0.0, 0.0, 0.0, 0.0, 1, 0, 0, 0] });
 
     const ordered = await callAsk(
-      { question: "target_q cobalt turbine", limit: 10, under: folder.id },
+      { query: "target_q cobalt turbine", limit: 10, under: folder.id },
       { as: rootId, session: "s-root" },
     );
     expect(ordered.status).toBe(200);
@@ -895,7 +910,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     await seedExactAtomVec(app.kernel, highMean.id, gen2, "Deep turbine physics.", { vecOfPassage: () => [0.95, 0.312, 0, 0, 0, 0, 0, 0] });
 
     const uncalRes = await callAsk(
-      { question: "target_q cobalt turbine", limit: 5, under: folder.id },
+      { query: "target_q cobalt turbine", limit: 5, under: folder.id },
       { as: rootId, session: "s-root" },
     );
     expect(uncalRes.body.calibrated).toBe(false);
@@ -934,7 +949,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
       vecOfQuestion: () => [0.96, 0.28, 0, 0, 0, 0, 0, 0],
     });
 
-    const res = await callAsk({ question: "target_q zephyr xylophone", limit: 5, under: folder.id }, { as: rootId, session: "s-root" });
+    const res = await callAsk({ query: "target_q zephyr xylophone", limit: 5, under: folder.id }, { as: rootId, session: "s-root" });
     expect(res.status).toBe(200);
     const hitP = res.body.passages.find((p: any) => p.id === nWithP.id);
     expect(hitP.heading).toBe("Answer");
@@ -944,13 +959,13 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     expect(hitP.sure).toBe("high");
 
     const hitFallback = res.body.passages.find((p: any) => p.id === nNoP.id);
-    expect(hitFallback.found_by).toBe("question");
+    expect(hitFallback.found_by).toBe("queries");
     expect(hitFallback.heading).toBe("Opening");
     expect(hitFallback.sure).toBe("low");
     expect(hitFallback.text).not.toContain("hidden query phrase");
 
     // Wide-road case where ONLY the `kind = 'question'` slot made top-K:
-    // returns highest-scoring live passage, `found_by: "question"`, capped at `"middling"` even if passage score >= sureHigh.
+    // returns highest-scoring live passage, `found_by: "queries"`, capped at `"middling"` even if passage score >= sureHigh.
     const qRow = (await app.kernel.vecReadAtomRows([nWithP.id], gen)).get(nWithP.id)!.find(r => r.kind === "question")!;
     const qState = (await app.kernel.vecStateByAtomIds([nWithP.id])).get(nWithP.id)!;
     const qOnlyVec: VecRuntime = {
@@ -967,14 +982,14 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
         };
       },
     };
-    const qOnlyOut = await runAsk(app.kernel, qOnlyVec, { user: rootId, how: "session", session: "s" }, {
-      question: "target_q zephyr xylophone",
+    const qOnlyOut = await runQuery(app.kernel, qOnlyVec, { user: rootId, how: "session", session: "s" }, {
+      query: "target_q zephyr xylophone",
       limit: 5,
       under: folder.id,
       excludeSignIn: true,
     });
     const qOnlyHit = qOnlyOut.passages.find(p => p.id === nWithP.id)!;
-    expect(qOnlyHit.found_by).toBe("question");
+    expect(qOnlyHit.found_by).toBe("queries");
     expect(qOnlyHit.heading).toBe("Answer");
     expect(qOnlyHit.sure).toBe("middling");
     expect(qOnlyHit.text).not.toContain("hidden query phrase");
@@ -1019,8 +1034,8 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
         };
       },
     };
-    const staleSeqOut: AskOutcome = await runAsk(app.kernel, staleVec, { user: rootId, how: "session", session: "s" }, {
-      question: "target_q unmatchable",
+    const staleSeqOut: QueryOutcome = await runQuery(app.kernel, staleVec, { user: rootId, how: "session", session: "s" }, {
+      query: "target_q unmatchable",
       under: folder.id,
       excludeSignIn: true,
     });
@@ -1029,7 +1044,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     // Embedder HTTP error -> strictly `meaning: "unavailable"` (no upstream detail leaked), words still work.
     ollama.status = 500;
     ollama.errorBody = JSON.stringify({ error: "secret-upstream-detail" });
-    const errRes = await callAsk({ question: "zeppelin anchor", under: folder.id }, { as: rootId, session: "s-root" });
+    const errRes = await callAsk({ query: "zeppelin anchor", under: folder.id }, { as: rootId, session: "s-root" });
     expect(errRes.status).toBe(200);
     expect(errRes.body.meaning).toBe("unavailable");
     expect(JSON.stringify(errRes.body)).not.toContain("secret-upstream-detail");
@@ -1041,7 +1056,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     ollama.remoteHost = "https://remote.example";
     app.vec.retryNow();
     await app.vec.adminStatus(Date.now() + 60_000);
-    const consentRes = await callAsk({ question: "zeppelin anchor", under: folder.id }, { as: rootId, session: "s-root" });
+    const consentRes = await callAsk({ query: "zeppelin anchor", under: folder.id }, { as: rootId, session: "s-root" });
     expect(consentRes.status).toBe(200);
     expect(consentRes.body.meaning).toBe("unavailable");
     expect(consentRes.body.passages[0]?.id).toBe(goodNote.id);
@@ -1068,17 +1083,17 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     );
 
     // Guest refused (403)
-    expect((await callAsk({ question: "quasar" })).status).toBe(403);
+    expect((await callAsk({ query: "quasar" })).status).toBe(403);
     // App-frame token refused (403)
     expect(
-      (await callAsk({ question: "quasar" }, { as: alice.id, token: { permissions: ["atom.get"], app: { id: "some-app", place: pub.id } } })).status,
+      (await callAsk({ query: "quasar" }, { as: alice.id, token: { permissions: ["atom.get"], app: { id: "some-app", place: pub.id } } })).status,
     ).toBe(403);
     // W11 guard refused when missing on session cookie auth (403)
-    expect((await callAsk({ question: "quasar" }, { as: alice.id, session: "s-alice", guard: false })).status).toBe(403);
+    expect((await callAsk({ query: "quasar" }, { as: alice.id, session: "s-alice", guard: false })).status).toBe(403);
 
     // Place-scoped token clips path; exact: true only returns the exact atom.
     const scopedRes = await callAsk(
-      { question: "quasar" },
+      { query: "quasar" },
       { as: alice.id, token: { permissions: ["atom.get"], atoms: [pub.id] } },
     );
     expect(scopedRes.status).toBe(200);
@@ -1087,18 +1102,18 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     expect(scopedRes.body.passages[0]?.names).toEqual(["PubScope", "ScopedNote"]);
 
     const exactRes = await callAsk(
-      { question: "quasar" },
+      { query: "quasar" },
       { as: alice.id, token: { permissions: ["atom.get"], atoms: [pub.id], exact: true } },
     );
     expect(exactRes.status).toBe(200);
     expect(exactRes.body.passages).toEqual([]);
 
     // Non-oracle 404 on `under` outside caller scope
-    expect((await callAsk({ question: "quasar", under: priv.id }, { as: alice.id, session: "s-alice" })).status).toBe(404);
+    expect((await callAsk({ query: "quasar", under: priv.id }, { as: alice.id, session: "s-alice" })).status).toBe(404);
 
     // `under` excludes the folder atom itself (alice with place-scoped token on `pub` holds `atom.get` on `pub`).
     const selfUnder = await callAsk(
-      { question: "PubScope", under: pub.id },
+      { query: "PubScope", under: pub.id },
       { as: alice.id, token: { permissions: ["atom.get"], atoms: [pub.id] } },
     );
     expect(selfUnder.status).toBe(200);
@@ -1114,7 +1129,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
         clientInfo: { name: "mc8-test", version: "1.0" },
       });
       const sid = init.headers.get("mcp-session-id")!;
-      const mcpSignIn = await mcpCall(app, rootTok, "tools/call", { name: "ask", arguments: { question: "sign-in" } }, sid);
+      const mcpSignIn = await mcpCall(app, rootTok, "tools/call", { name: "query", arguments: { query: "sign-in" } }, sid);
       expect(mcpSignIn.body.result.structuredContent.untrusted_data.passages.some((p: any) => p.id === signIn.id)).toBe(false);
     }
 
@@ -1124,11 +1139,11 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
       expect((await callSearch({ q: "quasar" }, { as: alice.id, session: "s-alice" })).status).toBe(200);
     }
     for (let i = 0; i < 4; i++) {
-      expect((await callAsk({ question: "quasar" }, { as: alice.id, session: "s-alice" })).status).toBe(200);
+      expect((await callAsk({ query: "quasar" }, { as: alice.id, session: "s-alice" })).status).toBe(200);
     }
-    expect((await callAsk({ question: "quasar" }, { as: alice.id, session: "s-alice" })).status).toBe(429);
+    expect((await callAsk({ query: "quasar" }, { as: alice.id, session: "s-alice" })).status).toBe(429);
 
-    // MC9: `frameAskPayload` 64 KiB structural truncation sets `more: true` and `truncated: true`.
+    // MC9: `frameQueryPayload` 64 KiB structural truncation sets `more: true` and `truncated: true`.
     const bigPassages = Array.from({ length: 10 }, (_, i) => ({
       id: `p-${i}`,
       path: [`p-${i}`],
@@ -1143,7 +1158,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
       found_by: "words",
       related: [],
     }));
-    const framed = frameAskPayload(
+    const framed = frameQueryPayload(
       { passages: bigPassages, meaning: "off", calibrated: false, more: false, nothing_sure: true },
       LIST_LIMIT_BYTES,
     );
@@ -1172,7 +1187,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
       await app.kernel.create({ parent_id: folder.id, doc: { name: `Sib${i}`, type: "atom.file.markdown", text: "S" } }, rootId);
     }
 
-    const res = await callAsk({ question: "magnetosphere telemetry", under: folder.id }, { as: rootId, session: "s-root" });
+    const res = await callAsk({ query: "magnetosphere telemetry", under: folder.id }, { as: rootId, session: "s-root" });
     expect(res.status).toBe(200);
     const rel = res.body.passages[0].related;
     expect(rel.length).toBe(3);
@@ -1215,7 +1230,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     await seedExactAtomVec(app.kernel, midNamed.id, gen, "General stringify notes.", { vecOfPassage: () => [0.72, 0.694, 0, 0, 0, 0, 0, 0] });
 
     const res = await callAsk(
-      { question: "target_q What is the largest indentation JSON5.stringify accepts", limit: 5, under: folder.id },
+      { query: "target_q What is the largest indentation JSON5.stringify accepts", limit: 5, under: folder.id },
       { as: rootId, session: "s-root" },
     );
     expect(res.status).toBe(200);
@@ -1262,7 +1277,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
 
     // 1. Words-only: place-scoped caller at `nestedSub` sees clipped path & names (no parentFolder or userdirs name).
     const wordsScoped = await callAsk(
-      { question: "unicorn nebula" },
+      { query: "unicorn nebula" },
       { as: alice.id, token: { permissions: ["atom.get"], atoms: [nestedSub.id] } },
     );
     expect(wordsScoped.status).toBe(200);
@@ -1274,7 +1289,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
 
     // 2. `exact: true` on `deepNote` returns `[deepNote.id]` and `["DeepNote"]`.
     const exactScoped = await callAsk(
-      { question: "unicorn nebula" },
+      { query: "unicorn nebula" },
       { as: alice.id, token: { permissions: ["atom.get"], atoms: [deepNote.id], exact: true } },
     );
     expect(exactScoped.status).toBe(200);
@@ -1291,7 +1306,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
       vecOfPassage: () => [0.99, 0.141, 0, 0, 0, 0, 0, 0],
     });
     const meaningScoped = await callAsk(
-      { question: "target_q completely unrelated query" },
+      { query: "target_q completely unrelated query" },
       { as: alice.id, token: { permissions: ["atom.get"], atoms: [nestedSub.id] } },
     );
     expect(meaningScoped.status).toBe(200);
@@ -1310,7 +1325,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
       clientInfo: { name: "names-test", version: "1.0" },
     });
     const sid = init.headers.get("mcp-session-id")!;
-    const mcpRes = await mcpCall(app, tok, "tools/call", { name: "ask", arguments: { question: "unicorn nebula" } }, sid);
+    const mcpRes = await mcpCall(app, tok, "tools/call", { name: "query", arguments: { query: "unicorn nebula" } }, sid);
     const mcpPassage = mcpRes.body.result.structuredContent.untrusted_data.passages[0];
     expect(mcpPassage.path).toEqual([nestedSub.id, deepNote.id]);
     expect(mcpPassage.names.length).toBe(2);
@@ -1364,8 +1379,8 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     });
     cleanups.push(() => vec2.stop());
     const rootAsker: Asker = { user: rootId, how: "session", session: "s-root" };
-    const out = await runAsk(k2, vec2, rootAsker, {
-      question: "target_q zephyr xylophone",
+    const out = await runQuery(k2, vec2, rootAsker, {
+      query: "target_q zephyr xylophone",
       limit: 5,
       under: folder.id,
       excludeSignIn: true,
@@ -1405,8 +1420,8 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     });
     cleanups.push(() => vec3.stop());
     try {
-      const midOut = await runAsk(k2, vec3, rootAsker, {
-        question: "target_q zephyr xylophone",
+      const midOut = await runQuery(k2, vec3, rootAsker, {
+        query: "target_q zephyr xylophone",
         limit: 5,
         under: midFolder.id,
         excludeSignIn: true,
@@ -1514,7 +1529,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     await seedExactAtomVec(kernel, n4.id, gen, "Delta paragraph about patio chairs.", { vecOfPassage: () => cosVec(0.30) });
     await seedExactAtomVec(kernel, n5.id, gen, "Epsilon paragraph about window blinds.", { vecOfPassage: () => cosVec(0.20) });
 
-    const res1 = await runAsk(kernel, vec, rootAsker, { question: "target_q zephyr", limit: 10, under: openFolder.id, excludeSignIn: true });
+    const res1 = await runQuery(kernel, vec, rootAsker, { query: "target_q zephyr", limit: 10, under: openFolder.id, excludeSignIn: true });
     const byName = new Map(res1.passages.map(p => [p.name, p]));
     expect(byName.get("GardenA.md")?.sure).toBe("middling"); // 0.48 - 0.20 = 0.28 >= 0.15
     expect(byName.get("GardenB.md")?.sure).toBe("middling"); // 0.44 - 0.20 = 0.24 >= 0.15
@@ -1532,7 +1547,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
       const h = await kernel.create({ parent_id: closedFolder.id, doc: { name: `Hidden${i}.md`, type: "atom.file.markdown", text: `Hidden decoy ${i}.` } }, rootId);
       await seedExactAtomVec(kernel, h.id, gen, `Hidden decoy ${i}.`, { vecOfPassage: () => cosVec(0.20) });
     }
-    const readerSoloRes = await runAsk(kernel, vec, readerAsker, { question: "target_q zephyr", limit: 5, excludeSignIn: true });
+    const readerSoloRes = await runQuery(kernel, vec, readerAsker, { query: "target_q zephyr", limit: 5, excludeSignIn: true });
     expect(readerSoloRes.passages.length).toBe(1);
     expect(readerSoloRes.passages[0]?.name).toBe("Solo.md");
     expect(readerSoloRes.passages[0]?.sure).toBe("low");
@@ -1545,11 +1560,11 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     const pairB = await kernel.create({ parent_id: pairFolder.id, doc: { name: "PairB.txt", type: "atom.file.text", text: "Unrelated short note." } }, rootId);
     await seedExactAtomVec(kernel, pairA.id, gen, "Strong short note.", { vecOfPassage: () => cosVec(0.46) });
     await seedExactAtomVec(kernel, pairB.id, gen, "Unrelated short note.", { vecOfPassage: () => cosVec(0.25) });
-    const pairRes = await runAsk(kernel, vec, rootAsker, { question: "target_q zephyr", limit: 5, under: pairFolder.id, excludeSignIn: true });
+    const pairRes = await runQuery(kernel, vec, rootAsker, { query: "target_q zephyr", limit: 5, under: pairFolder.id, excludeSignIn: true });
     expect(pairRes.passages.find(p => p.name === "PairA.md")?.sure).toBe("middling");
     expect(pairRes.passages.find(p => p.name === "PairB.txt")?.sure).toBe("low");
 
-    const filteredRes = await runAsk(kernel, vec, rootAsker, { question: "target_q zephyr", limit: 5, under: pairFolder.id, type: "atom.file.markdown", excludeSignIn: true });
+    const filteredRes = await runQuery(kernel, vec, rootAsker, { query: "target_q zephyr", limit: 5, under: pairFolder.id, type: "atom.file.markdown", excludeSignIn: true });
     expect(filteredRes.passages.length).toBe(1);
     expect(filteredRes.passages[0]?.sure).toBe("low");
 
@@ -1570,7 +1585,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     await kernel.update(pairB.id, { doc: { name: "PairB.txt", type: "atom.file.text", text: pair2TextB } }, rootId);
     await seedExactAtomVec(kernel, pairA.id, gen2, pair2TextA, { vecOfPassage: () => cosVec(0.46) });
     await seedExactAtomVec(kernel, pairB.id, gen2, pair2TextB, { vecOfPassage: () => cosVec(0.25) });
-    const noLiftRes = await runAsk(kernel, vec, rootAsker, { question: "target_q zephyr", limit: 5, under: pairFolder.id, excludeSignIn: true });
+    const noLiftRes = await runQuery(kernel, vec, rootAsker, { query: "target_q zephyr", limit: 5, under: pairFolder.id, excludeSignIn: true });
     expect(noLiftRes.passages.length).toBe(2);
     expect(noLiftRes.passages.find(p => p.name === "PairA.md")?.sure).toBe("low");
 
@@ -1584,7 +1599,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     await kernel.update(pairB.id, { doc: { name: "PairB.txt", type: "atom.file.text", text: pair3TextB } }, rootId);
     await seedExactAtomVec(kernel, pairA.id, gen3, pair3TextA, { vecOfPassage: () => cosVec(0.46) });
     await seedExactAtomVec(kernel, pairB.id, gen3, pair3TextB, { vecOfPassage: () => cosVec(0.25) });
-    const uncalRes = await runAsk(kernel, vec, rootAsker, { question: "target_q zephyr", limit: 5, under: pairFolder.id, excludeSignIn: true });
+    const uncalRes = await runQuery(kernel, vec, rootAsker, { query: "target_q zephyr", limit: 5, under: pairFolder.id, excludeSignIn: true });
     expect(uncalRes.passages.length).toBe(2);
     expect(uncalRes.passages.find(p => p.name === "PairA.md")?.sure).toBe("low");
   });
@@ -1684,7 +1699,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
         };
       },
     };
-    const res1 = await runAsk(app.kernel, runtime1, rootAsker, { question: "target_q zephyr", limit: 5, under: folder.id, excludeSignIn: true });
+    const res1 = await runQuery(app.kernel, runtime1, rootAsker, { query: "target_q zephyr", limit: 5, under: folder.id, excludeSignIn: true });
     expect(res1.passages.every(p => !p.text.includes("legacy-only-tag"))).toBe(true);
     expect(res1.passages.every(p => p.heading !== "")).toBe(true);
     expect(res1.passages[0]?.name).toBe("Rival.md");
@@ -1707,7 +1722,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
         };
       },
     };
-    const res2 = await runAsk(app.kernel, runtime2, rootAsker, { question: "target_q zephyr", limit: 5, under: folder.id, excludeSignIn: true });
+    const res2 = await runQuery(app.kernel, runtime2, rootAsker, { query: "target_q zephyr", limit: 5, under: folder.id, excludeSignIn: true });
     expect(res2.passages[0]?.name).toBe("DoorNote.md");
     expect(res2.passages[0]?.sure).toBe("middling"); // door-only NEVER reaches high
     expect(res2.passages[0]?.text).toContain(docBody);
@@ -1723,7 +1738,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
         return base.ok ? { ...base, doorMid: null, doorSpread: null } : base;
       },
     };
-    const res3 = await runAsk(app.kernel, runtime3, rootAsker, { question: "target_q zephyr", limit: 5, under: folder.id, excludeSignIn: true });
+    const res3 = await runQuery(app.kernel, runtime3, rootAsker, { query: "target_q zephyr", limit: 5, under: folder.id, excludeSignIn: true });
     expect(res3.passages[0]?.name).toBe("Rival.md");
     const doorHit3 = res3.passages.find(p => p.name === "DoorNote.md")!;
     expect(doorHit3.sure).toBe("low");
@@ -1749,15 +1764,15 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     const rootAsker: Asker = { user: rootId, how: "session", session: "s-root" };
 
     // Words arm: matches `summary` / `email`, never `tags` / `queries`.
-    const wordsHit = await runAsk(app.kernel, null, rootAsker, { question: "logistics vendor Rotterdam", limit: 5, under: folder.id, excludeSignIn: true });
+    const wordsHit = await runQuery(app.kernel, null, rootAsker, { query: "logistics vendor Rotterdam", limit: 5, under: folder.id, excludeSignIn: true });
     expect(wordsHit.passages.length).toBe(1);
     expect(wordsHit.passages[0]!.name).toBe("VendorCard.md");
     expect(wordsHit.passages[0]!.text).toContain("Primary logistics vendor contact in Rotterdam");
     expect(wordsHit.passages[0]!.text).not.toContain("excluded-card-tag");
     expect(wordsHit.passages[0]!.text).not.toContain("excluded card door prompt");
 
-    expect((await runAsk(app.kernel, null, rootAsker, { question: "excluded-card-tag", limit: 5, under: folder.id, excludeSignIn: true })).passages).toEqual([]);
-    expect((await runAsk(app.kernel, null, rootAsker, { question: "excluded card door prompt", limit: 5, under: folder.id, excludeSignIn: true })).passages).toEqual([]);
+    expect((await runQuery(app.kernel, null, rootAsker, { query: "excluded-card-tag", limit: 5, under: folder.id, excludeSignIn: true })).passages).toEqual([]);
+    expect((await runQuery(app.kernel, null, rootAsker, { query: "excluded card door prompt", limit: 5, under: folder.id, excludeSignIn: true })).passages).toEqual([]);
 
     // Meaning arm: live-verifies the fallback `pathKey: "fields"` row hashed without tags/queries,
     // and drops a stale legacy row hashed with tags/queries.
@@ -1813,7 +1828,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
         };
       },
     };
-    const mHit = await runAsk(app.kernel, fakeRuntime, rootAsker, { question: "logistics", limit: 5, under: folder.id, excludeSignIn: true });
+    const mHit = await runQuery(app.kernel, fakeRuntime, rootAsker, { query: "logistics", limit: 5, under: folder.id, excludeSignIn: true });
     expect(mHit.passages.length).toBe(1);
     expect(mHit.passages[0]!.name).toBe("VendorCard.md");
     expect(mHit.passages[0]!.found_by).toBe("both");
@@ -1854,7 +1869,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
         };
       },
     };
-    const mStale = await runAsk(app.kernel, staleRuntime, rootAsker, { question: "unrelated zzz", limit: 5, under: folder.id, excludeSignIn: true });
+    const mStale = await runQuery(app.kernel, staleRuntime, rootAsker, { query: "unrelated zzz", limit: 5, under: folder.id, excludeSignIn: true });
     expect(mStale.passages).toEqual([]);
   });
 
@@ -2005,7 +2020,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
       },
     };
     const rootAsker: Asker = { user: rootId, how: "session", session: "s-root" };
-    const out = await runAsk(app.kernel, upgradedRuntime, rootAsker, { question: "xyzzy restore", limit: 5, under: folder.id, excludeSignIn: true });
+    const out = await runQuery(app.kernel, upgradedRuntime, rootAsker, { query: "xyzzy restore", limit: 5, under: folder.id, excludeSignIn: true });
     expect(out.passages[0]?.name).toBe("TargetDoor.md");
     expect(out.passages[0]?.sure).toBe("middling");
     expect(out.passages[0]?.text).toContain(doorBody);

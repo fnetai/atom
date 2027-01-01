@@ -350,11 +350,11 @@ export function frameKeyedListPayload(
 }
 
 /**
- * GR7, MC9, SM2c: sanitizes and caps an `ask` response (`<= 64 KiB`).
+ * GR7, MC9, SM2c: sanitizes and caps a `query` response (`<= 64 KiB`).
  * Names, types, headings, paths, passage text, and related atom names are framed via `mcpShown` /
  * `sanitizeStructured`, with binary-search structural truncation setting `more: true`.
  */
-export function frameAskPayload(
+export function frameQueryPayload(
   outcome: {
     passages: readonly {
       id: string;

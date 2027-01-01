@@ -73,7 +73,7 @@ export const BYTES_PER_VECTOR_NUMBER = 32;
 export const RESPONSE_ENVELOPE_BYTES = 64 * 1024;
 
 /** Default interactive query deadline (SM8c: 5 s from asking). */
-export const ASK_TIMEOUT_MS = 5_000;
+export const QUERY_TIMEOUT_MS = 5_000;
 
 /** Default filler batch deadline. */
 export const FILLER_TIMEOUT_MS = 30_000;
@@ -265,7 +265,7 @@ export async function embedOnce(
     return { ok: false, error: { kind: "aborted" } };
   }
 
-  const deadlineAt = Date.now() + (options.timeoutMs ?? ASK_TIMEOUT_MS);
+  const deadlineAt = Date.now() + (options.timeoutMs ?? QUERY_TIMEOUT_MS);
   const resolved = await resolveTargets(endpoint, deadlineAt, options.signal);
   if (!resolved.ok) return resolved;
   const targets = resolved.targets;
@@ -366,7 +366,7 @@ export async function checkOllamaModelLocal(options: {
     allowPrivateHttp: false,
     allowRemoteHttps: false,
   };
-  const deadlineAt = Date.now() + (options.timeoutMs ?? ASK_TIMEOUT_MS);
+  const deadlineAt = Date.now() + (options.timeoutMs ?? QUERY_TIMEOUT_MS);
   const resolved = await resolveTargets(endpoint, deadlineAt, options.signal);
   if (!resolved.ok) return resolved;
   const targets = resolved.targets.map(t => ({ ...t, path: "/api/show" }));
@@ -448,7 +448,7 @@ export async function listOllamaLocalModels(options: {
     allowPrivateHttp: false,
     allowRemoteHttps: false,
   };
-  const deadlineAt = Date.now() + (options.timeoutMs ?? ASK_TIMEOUT_MS);
+  const deadlineAt = Date.now() + (options.timeoutMs ?? QUERY_TIMEOUT_MS);
   const resolved = await resolveTargets(endpoint, deadlineAt, options.signal);
   if (!resolved.ok) return resolved;
   const targets = resolved.targets.map(t => ({ ...t, path: "/api/tags" }));

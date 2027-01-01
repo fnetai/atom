@@ -39,7 +39,7 @@ describe("SM17 public-docs offline query exam", () => {
     expect(manifest.dim).toBe(768);
   });
 
-  test("executes all 56 queries through real runAsk with no regressions", async () => {
+  test("executes all 56 queries through real runQuery with no regressions", async () => {
     const report = await runPublicQueryExam({ maxQueries: 24, limit: 5 });
 
     // Compact summary for CI logs (shows before/after cleanly on ranking PRs).

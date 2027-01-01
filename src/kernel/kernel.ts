@@ -169,8 +169,8 @@ import {
   textOrNull,
 } from "./rules";
 
-import type { AskScope, AskWordSearchResult } from "./ask-words";
-import { askScopeOfSqlite, askWordSearchAsSqlite } from "./search/sqlite-ask";
+import type { QueryScope, QueryWordSearchResult } from "./query-words";
+import { queryScopeOfSqlite, queryWordSearchAsSqlite } from "./search/sqlite-query";
 import { findAsSqlite, type SqliteSearchHost } from "./search/sqlite";
 import {
   allTypeSearchPathsSqlite,
@@ -461,7 +461,7 @@ export interface KernelReader {
     filters?: FindFilters,
   ): Promise<Found>;
   /** SM1, SM2c, SM3, SM5a: any-of content-word passage search with caller-safe local BM25 over heading passages. */
-  askWordSearchAs(
+  queryWordSearchAs(
     user_id: Id,
     permission: string,
     question: string,
@@ -472,9 +472,9 @@ export interface KernelReader {
       readonly place?: FindPlace;
       readonly filters?: FindFilters;
     },
-  ): Promise<AskWordSearchResult>;
+  ): Promise<QueryWordSearchResult>;
   /** SM7, SM8a: resolves caller-readable path spans and narrow-road atom IDs (`<= PLACES_MOST`). */
-  askScopeOf(
+  queryScopeOf(
     user_id: Id,
     permission: string,
     options?: {
@@ -482,7 +482,7 @@ export interface KernelReader {
       readonly from?: Id;
       readonly place?: FindPlace;
     },
-  ): Promise<AskScope>;
+  ): Promise<QueryScope>;
   /** SM6, SM8b, SM9, SM10, SM12 (Format 19): reads `store['vec_*']` metadata. */
   vecMeta(): Promise<VecConfigState>;
   /** SM10 (Format 19): reads all `atom_vec` rows of `atomIds` for `gen`. */
@@ -2095,7 +2095,7 @@ export class SqliteKernel implements Kernel {
   }
 
   /** SM1, SM2c, SM3, SM5a: any-of content-word passage search with caller-safe local BM25 over heading passages. */
-  askWordSearchAs(
+  queryWordSearchAs(
     user_id: Id,
     permission: string,
     question: string,
@@ -2106,11 +2106,11 @@ export class SqliteKernel implements Kernel {
       readonly place?: FindPlace;
       readonly filters?: FindFilters;
     },
-  ): Promise<AskWordSearchResult> {
-    return this.#askWordSearchAsOp(undefined, user_id, permission, question, options);
+  ): Promise<QueryWordSearchResult> {
+    return this.#queryWordSearchAsOp(undefined, user_id, permission, question, options);
   }
 
-  askScopeOf(
+  queryScopeOf(
     user_id: Id,
     permission: string,
     options?: {
@@ -2118,11 +2118,11 @@ export class SqliteKernel implements Kernel {
       readonly from?: Id;
       readonly place?: FindPlace;
     },
-  ): Promise<AskScope> {
-    return this.#askScopeOfOp(undefined, user_id, permission, options);
+  ): Promise<QueryScope> {
+    return this.#queryScopeOfOp(undefined, user_id, permission, options);
   }
 
-  async #askScopeOfOp(
+  async #queryScopeOfOp(
     explicit: TxContext | undefined,
     user_id: Id,
     permission: string,
@@ -2131,12 +2131,12 @@ export class SqliteKernel implements Kernel {
       readonly from?: Id;
       readonly place?: FindPlace;
     },
-  ): Promise<AskScope> {
+  ): Promise<QueryScope> {
     if (this.#closed) throw new AtomError("store.closed");
     const ctx = this.#resolveCtx(explicit);
     if (ctx !== null) {
       try {
-        return await askScopeOfSqlite(this.#searchHost(ctx.writeState), user_id, permission, options);
+        return await queryScopeOfSqlite(this.#searchHost(ctx.writeState), user_id, permission, options);
       } catch (error) {
         throw nameOf(error);
       }
@@ -2144,7 +2144,7 @@ export class SqliteKernel implements Kernel {
     return await this.#runReading(
       async () => {
         try {
-          return await askScopeOfSqlite(this.#searchHost(null), user_id, permission, options);
+          return await queryScopeOfSqlite(this.#searchHost(null), user_id, permission, options);
         } catch (error) {
           throw nameOf(error);
         }
@@ -5882,7 +5882,7 @@ export class SqliteKernel implements Kernel {
     );
   }
 
-  async #askWordSearchAsOp(
+  async #queryWordSearchAsOp(
     explicit: TxContext | undefined,
     user_id: Id,
     permission: string,
@@ -5894,12 +5894,12 @@ export class SqliteKernel implements Kernel {
       readonly place?: FindPlace;
       readonly filters?: FindFilters;
     },
-  ): Promise<AskWordSearchResult> {
+  ): Promise<QueryWordSearchResult> {
     if (this.#closed) throw new AtomError("store.closed");
     const ctx = this.#resolveCtx(explicit);
     if (ctx !== null) {
       try {
-        return await askWordSearchAsSqlite(this.#searchHost(ctx.writeState), user_id, permission, question, options);
+        return await queryWordSearchAsSqlite(this.#searchHost(ctx.writeState), user_id, permission, question, options);
       } catch (error) {
         throw nameOf(error);
       }
@@ -5907,7 +5907,7 @@ export class SqliteKernel implements Kernel {
     return await this.#runReading(
       async () => {
         try {
-          return await askWordSearchAsSqlite(this.#searchHost(null), user_id, permission, question, options);
+          return await queryWordSearchAsSqlite(this.#searchHost(null), user_id, permission, question, options);
         } catch (error) {
           throw nameOf(error);
         }
@@ -6254,9 +6254,9 @@ export class SqliteKernel implements Kernel {
         this.#readOp(ctx, () => this.#subtreeAsSync(user_id, permission, id, page, also, closing)),
       findAs: (user_id, permission, sought, limit, also, from, within, place, filters) =>
         this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place, filters),
-      askWordSearchAs: (user_id, permission, question, options) =>
-        this.#askWordSearchAsOp(ctx, user_id, permission, question, options),
-      askScopeOf: (user_id, permission, options) => this.#askScopeOfOp(ctx, user_id, permission, options),
+      queryWordSearchAs: (user_id, permission, question, options) =>
+        this.#queryWordSearchAsOp(ctx, user_id, permission, question, options),
+      queryScopeOf: (user_id, permission, options) => this.#queryScopeOfOp(ctx, user_id, permission, options),
       vecMeta: () => this.#readOp(ctx, () => vecMetaSqlite(this.#vecHost())),
       vecReadAtomRows: (atomIds, gen) => {
         if (!Number.isInteger(gen) || gen < 0) throw new AtomError("input.invalid", "gen must be a non-negative integer");
@@ -6366,9 +6366,9 @@ export class SqliteKernel implements Kernel {
         this.#readOp(ctx, () => this.#subtreeAsSync(user_id, permission, id, page, also, closing)),
       findAs: (user_id, permission, sought, limit, also, from, within, place, filters) =>
         this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place, filters),
-      askWordSearchAs: (user_id, permission, question, options) =>
-        this.#askWordSearchAsOp(ctx, user_id, permission, question, options),
-      askScopeOf: (user_id, permission, options) => this.#askScopeOfOp(ctx, user_id, permission, options),
+      queryWordSearchAs: (user_id, permission, question, options) =>
+        this.#queryWordSearchAsOp(ctx, user_id, permission, question, options),
+      queryScopeOf: (user_id, permission, options) => this.#queryScopeOfOp(ctx, user_id, permission, options),
       vecMeta: () => this.#readOp(ctx, () => vecMetaSqlite(this.#vecHost())),
       vecReadAtomRows: (atomIds, gen) => {
         if (!Number.isInteger(gen) || gen < 0) throw new AtomError("input.invalid", "gen must be a non-negative integer");

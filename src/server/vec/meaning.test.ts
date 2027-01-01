@@ -561,10 +561,10 @@ describe("Settings › Search by meaning server routes (SM3, SM9–SM12, A27, A4
     expect(JSON.stringify(userView.body)).not.toContain("unknown-embed");
 
     // Non-admin search & ask never leak outside endpoint URL or model.
-    const askRes = await rig.req("POST", "/api/v1/ask", {
+    const askRes = await rig.req("POST", "/api/v1/query", {
       cookie: rig.userCookie,
       guard: rig.userGuard,
-      body: { question: "hello" },
+      body: { query: "hello" },
     });
     expect(JSON.stringify(askRes.body)).not.toContain(fake.url);
     expect(JSON.stringify(askRes.body)).not.toContain("unknown-embed");

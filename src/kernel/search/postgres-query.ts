@@ -1,19 +1,19 @@
-// SM1, SM2c, SM3, SM5a, SR11, SR12, SR16, SR17, CL4: PostgreSQL any-of content-word passage search for `ask`.
+// SM1, SM2c, SM3, SM5a, SR11, SR12, SR16, SR17, CL4: PostgreSQL any-of content-word passage search for `query`.
 // Takes what it needs of the kernel via `PgSearchHost`; imports only types from ../kernel.
 
 import type { TransactionSQL } from "bun";
 import { AtomError, PAGE_LIMIT, type Id, type JsonObject } from "../../../contract/model";
 import {
-  ASK_LIMIT_DEFAULT,
-  ASK_LIMIT_MAX,
-  ASK_PER_WORD_LIMIT,
-  ASK_QUESTION_MAX_CP,
-  extractAskWordPlan,
-  rankAskWordPassages,
-  type AskScope,
-  type AskWordCandidateDoc,
-  type AskWordSearchResult,
-} from "../ask-words";
+  QUERY_LIMIT_DEFAULT,
+  QUERY_LIMIT_MAX,
+  QUERY_PER_WORD_LIMIT,
+  QUERY_INPUT_MAX_CP,
+  extractQueryWordPlan,
+  rankQueryWordPassages,
+  type QueryScope,
+  type QueryWordCandidateDoc,
+  type QueryWordSearchResult,
+} from "../query-words";
 import { fold, ID_NAMED_TYPES, normalizeNameSep, strip, wordsOf } from "../fold";
 import type { FindFilters, FindPlace, Place } from "../kernel";
 import { below, SEPARATOR, text } from "../rules";
@@ -34,8 +34,8 @@ function escapePgRegex(s: string): string {
   return s.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Runs PostgreSQL `askWordSearchAs`: SR11/SR12 places/index road split + drawn bounds + any-of BM25 passages. */
-export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
+/** Runs PostgreSQL `queryWordSearchAs`: SR11/SR12 places/index road split + drawn bounds + any-of BM25 passages. */
+export async function queryWordSearchAsPg<R extends PgPartialRow, Who>(
   host: PgSearchHost<R, Who>,
   pg: TransactionSQL,
   user_id: Id,
@@ -48,15 +48,15 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
     readonly place?: FindPlace;
     readonly filters?: FindFilters;
   },
-): Promise<AskWordSearchResult> {
+): Promise<QueryWordSearchResult> {
   const user = text(user_id, "user_id");
-  if (typeof question !== "string") throw new AtomError("input.invalid", "question: what is asked");
+  if (typeof question !== "string") throw new AtomError("input.invalid", "query: what is searched");
   const trimmed = question.trim();
   const cpLen = [...trimmed].length;
-  if (cpLen === 0 || cpLen > ASK_QUESTION_MAX_CP) {
-    throw new AtomError("input.invalid", `question: 1 to ${ASK_QUESTION_MAX_CP} characters`);
+  if (cpLen === 0 || cpLen > QUERY_INPUT_MAX_CP) {
+    throw new AtomError("input.invalid", `query: 1 to ${QUERY_INPUT_MAX_CP} characters`);
   }
-  const limit = host.whole(options?.limit, ASK_LIMIT_DEFAULT, 1, ASK_LIMIT_MAX, "limit");
+  const limit = host.whole(options?.limit, QUERY_LIMIT_DEFAULT, 1, QUERY_LIMIT_MAX, "limit");
   const filterType = options?.filters?.type !== undefined ? text(options.filters.type, "type") : undefined;
   const filterUpdatedSince =
     options?.filters?.updatedSince !== undefined ? parseStrictIsoTimestamp(options.filters.updatedSince) : null;
@@ -66,7 +66,7 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
   if (!trimmed.isWellFormed()) return { hits: [], more: false };
   if (filterType !== undefined && ID_NAMED_TYPES.has(filterType)) return { hits: [], more: false };
 
-  const plan = extractAskWordPlan(trimmed);
+  const plan = extractQueryWordPlan(trimmed);
   if (plan.slots.length === 0) return { hits: [], more: false };
 
   const who = await host.whoPg(pg);
@@ -77,7 +77,7 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
   const place = options?.place;
 
   // Drawn bounds matching `atom_search` (`SR12`/`SR16`): never expose a fixed public cap oracle.
-  const perWordCap = drawSearchBudget(ASK_PER_WORD_LIMIT, null, user, "ask", plan.contentWords);
+  const perWordCap = drawSearchBudget(QUERY_PER_WORD_LIMIT, null, user, "query", plan.contentWords);
   const listLookAtMost = drawSearchBudget(
     host.listLookAtMost,
     searchBounds.matchesMost !== null ? host.listLookAtMost : null,
@@ -358,7 +358,7 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
     readonly wordCount: number;
   }
 
-  const finalizeMetas = async (metas: CandMeta[], truncatedStart: boolean): Promise<AskWordSearchResult> => {
+  const finalizeMetas = async (metas: CandMeta[], truncatedStart: boolean): Promise<QueryWordSearchResult> => {
     let truncated = truncatedStart;
     if (metas.length === 0) return { hits: [], more: truncated };
 
@@ -437,7 +437,7 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
     const docById = new Map<Id, { id: Id; doc: string; type: string }>();
     for (const r of docRows) docById.set(r.id, r);
 
-    const docs: AskWordCandidateDoc[] = [];
+    const docs: QueryWordCandidateDoc[] = [];
     for (const m of toRead) {
       const full = docById.get(m.row.id);
       if (!full) continue;
@@ -457,11 +457,11 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
         updated_at: m.row.updated_at,
         doc: parsed,
         paths: await pathsFor(m.row.type),
-        nameEqualsQuestion: m.nameEquals,
+        nameEqualsQuery: m.nameEquals,
       });
     }
 
-    const hits = rankAskWordPassages(docs, plan, { limit });
+    const hits = rankQueryWordPassages(docs, plan, { limit });
     return { hits, more: truncated, ancestorNames };
   };
 
@@ -482,7 +482,7 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
   };
 
   // Helper: score an explicit list of IDs (used by Fast Path A) without any per-word cap.
-  const runPlacesForIds = async (ids: readonly Id[]): Promise<AskWordSearchResult> => {
+  const runPlacesForIds = async (ids: readonly Id[]): Promise<QueryWordSearchResult> => {
     if (ids.length === 0) return { hits: [], more: false };
     const rows = await pg<PgPlaceSeenRow[]>`
       SELECT id, parent_id, path, name, type, system, updated_at::text AS updated_at
@@ -509,7 +509,7 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
     for (const row of filtered) {
       const nameEquals =
         plan.checkExactName &&
-        (fold(row.name.trim()) === plan.foldedQuestion || strip(row.name.trim()) === plan.strippedQuestion);
+        (fold(row.name.trim()) === plan.foldedQuery || strip(row.name.trim()) === plan.strippedQuery);
       const fullMask = addNameBits(row.name, bodyMask.get(row.id) ?? 0);
       if (!nameEquals && fullMask === 0) continue;
       metas.push({ row, nameEquals, wordCount: popcount16(fullMask) });
@@ -574,9 +574,9 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
       nameConds.push(`(nt.plain ~ $${params.length})`);
     }
     if (plan.checkExactName) {
-      params.push(normalizeNameSep(plan.foldedQuestion));
+      params.push(normalizeNameSep(plan.foldedQuery));
       const pFold = params.length;
-      params.push(normalizeNameSep(plan.strippedQuestion));
+      params.push(normalizeNameSep(plan.strippedQuery));
       const pStrip = params.length;
       nameConds.push(`EXISTS (SELECT 1 FROM name_key nk WHERE nk.id = p.id AND ((nk.word = 0 AND nk.key = $${pFold}) OR (nk.word = 2 AND nk.key = $${pStrip})))`);
     }
@@ -608,7 +608,7 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
       if (secretIdSet.has(row.id) || inSecretCut(row.path) || !matchesBound(row) || !matchesPlace(row.path)) continue;
       const nameEquals =
         plan.checkExactName &&
-        (fold(row.name.trim()) === plan.foldedQuestion || strip(row.name.trim()) === plan.strippedQuestion);
+        (fold(row.name.trim()) === plan.foldedQuery || strip(row.name.trim()) === plan.strippedQuery);
       const fullMask = addNameBits(row.name, Number(row.body_mask) || 0);
       if (!nameEquals && fullMask === 0) continue;
       metas.push({ row, nameEquals, wordCount: popcount16(fullMask) });
@@ -697,8 +697,8 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
   //    Always query both `word = 0` (folded) and `word = 2` (accent-stripped) so accented names
   //    like "Café" match unaccented "cafe" where `foldedKey === strippedKey`.
   if (plan.checkExactName) {
-    const foldedKey = normalizeNameSep(plan.foldedQuestion);
-    const strippedKey = normalizeNameSep(plan.strippedQuestion);
+    const foldedKey = normalizeNameSep(plan.foldedQuery);
+    const strippedKey = normalizeNameSep(plan.strippedQuery);
     const exParams: unknown[] = [foldedKey, strippedKey, outLo, outHi, ID_NAMED_TYPE_LIST];
     let spanJoin = "";
     if (!everywhere) {
@@ -934,7 +934,7 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
   if (candMask.size === 0) return { hits: [], more: truncated };
 
   // 6. Batch-read doc-free place metadata and sort strictly by
-  //    (nameEqualsQuestion DESC, distinct matched words DESC, updated_at DESC, id ASC).
+  //    (nameEqualsQuery DESC, distinct matched words DESC, updated_at DESC, id ASC).
   const allIds = [...candMask.keys()];
   const seenRows = await pg<PgPlaceSeenRow[]>`
     SELECT id, parent_id, path, name, type, system, updated_at::text AS updated_at
@@ -949,7 +949,7 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
     const mask = candMask.get(row.id) ?? 0;
     const nameEquals =
       exactNameIds.has(row.id) &&
-      (fold(row.name.trim()) === plan.foldedQuestion || strip(row.name.trim()) === plan.strippedQuestion);
+      (fold(row.name.trim()) === plan.foldedQuery || strip(row.name.trim()) === plan.strippedQuery);
     const fullMask = addNameBits(row.name, mask);
     // Drop substring-only `name_key` / `name_text` candidates with zero whole-word match.
     if (!nameEquals && fullMask === 0) continue;
@@ -961,9 +961,9 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
 
 /**
  * Resolves the caller's readable `spans`, `outRange`, and narrow-road `narrowIds` (`<= PLACES_MOST`)
- * for `ask` meaning scanning (`SM7`) and caller-scoped `catching_up` (`SM8a`).
+ * for `query` meaning scanning (`SM7`) and caller-scoped `catching_up` (`SM8a`).
  */
-export async function askScopeOfPg<R extends PgPartialRow, Who>(
+export async function queryScopeOfPg<R extends PgPartialRow, Who>(
   host: PgSearchHost<R, Who>,
   pg: TransactionSQL,
   user_id: Id,
@@ -973,7 +973,7 @@ export async function askScopeOfPg<R extends PgPartialRow, Who>(
     readonly from?: Id;
     readonly place?: FindPlace;
   },
-): Promise<AskScope> {
+): Promise<QueryScope> {
   const user = text(user_id, "user_id");
   const who = await host.whoPg(pg);
   if (!who) return { everywhere: false, spans: [], outRange: null, narrowIds: [] };

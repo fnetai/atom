@@ -57,11 +57,11 @@ import { type Seen, seenBy } from "../agents/seen";
 import { fromItsPlace, isPlaceScoped, paginatePlaces, placeItemOf, placesOf, placesOnPaths, type PlaceRecord } from "../places";
 import { assertNoProtectedDescendants, isBlockedTargetOnly, isForbiddenMcpType, isInBlockedSubtree, isSignInSettingsAtom, refuseCreate, refuseMove, refuseRemove, refuseUpdate, SIGN_IN_SETTINGS_URN } from "./bans";
 import { FILE_TOOLS, handleFileRead, handleFileWrite, handleGrep, handleTree } from "./files";
-import { ASK_HTTP_LIMIT_DEFAULT, ASK_HTTP_LIMIT_MAX, runAsk } from "../search/ask";
-import { ASK_QUESTION_MAX_CP } from "../../kernel/ask-words";
+import { QUERY_HTTP_LIMIT_DEFAULT, QUERY_HTTP_LIMIT_MAX, runQuery } from "../search/query";
+import { QUERY_INPUT_MAX_CP } from "../../kernel/query-words";
 import type { VecRuntime } from "../vec/runtime";
 import {
-  frameAskPayload,
+  frameQueryPayload,
   frameAtomPayload,
   frameFlowsPayload,
   frameFlowValue,
@@ -365,19 +365,19 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
-    name: "ask",
+    name: "query",
     description:
-      "Ask a question in your own words and get the passages from the notes and documents here that answer it, each with its place. Start here when you want to KNOW something; use atom_search when you know the name or the exact words. Every passage says how closely it matches the question (high, middling, low), not whether it is true. If nothing_sure is true, say that nothing certain was found instead of guessing. Read the whole note with atom_get when a passage is not enough.",
+      "Query notes and documents in your own words (a question, symptom, phrase, error, or keywords) and get the passages that match, each with its place. Start here when you want to find something by meaning or topic; use atom_search when you know the name or exact words. Every passage says how closely it matches the query (high, middling, low), not whether it is true. If nothing_sure is true, say that nothing certain was found instead of guessing. Read the whole note with atom_get when a passage is not enough.",
     inputSchema: {
       type: "object",
       properties: {
-        question: { type: "string", minLength: 1, maxLength: ASK_QUESTION_MAX_CP, description: `Question to answer (1 to ${ASK_QUESTION_MAX_CP} characters).` },
-        limit: { type: "integer", minimum: 1, maximum: ASK_HTTP_LIMIT_MAX, description: `Maximum passages to return (1 to ${ASK_HTTP_LIMIT_MAX}, default ${ASK_HTTP_LIMIT_DEFAULT}).` },
+        query: { type: "string", minLength: 1, maxLength: QUERY_INPUT_MAX_CP, description: `Query to answer (1 to ${QUERY_INPUT_MAX_CP} characters).` },
+        limit: { type: "integer", minimum: 1, maximum: QUERY_HTTP_LIMIT_MAX, description: `Maximum passages to return (1 to ${QUERY_HTTP_LIMIT_MAX}, default ${QUERY_HTTP_LIMIT_DEFAULT}).` },
         under: { type: "string", minLength: 1, maxLength: 255, description: "Optional folder Atom ID to limit the search under." },
         type: { type: "string", minLength: 1, maxLength: 255, description: "Optional exact Atom type filter." },
         updated_since: { type: "string", minLength: 1, maxLength: 64, description: "Optional ISO-8601 timestamp with timezone filter." },
       },
-      required: ["question"],
+      required: ["query"],
       additionalProperties: false,
     },
     outputSchema: UNTRUSTED_ENVELOPE_OUTPUT_SCHEMA,
@@ -401,7 +401,7 @@ export function toolsForScope(scope: Scope, isAgent = false): readonly McpToolDe
       case "atom_search":
       case "atom_backlinks":
       case "atom_related":
-      case "ask":
+      case "query":
         return scope.app === undefined && scope.permissions.includes("atom.get");
       case "atom_get":
         return hasGet;
@@ -959,18 +959,18 @@ export async function callTool(
       );
     }
 
-    if (name === "ask") {
-      assertOnlyKeys(args, ["question", "limit", "under", "type", "updated_since"]);
-      if (typeof args.question !== "string") {
-        throw new JsonRpcError(-32602, "question must be a string");
+    if (name === "query") {
+      assertOnlyKeys(args, ["query", "limit", "under", "type", "updated_since"]);
+      if (typeof args.query !== "string") {
+        throw new JsonRpcError(-32602, "query must be a string");
       }
-      const trimmed = args.question.trim();
+      const trimmed = args.query.trim();
       const cpLen = [...trimmed].length;
-      if (cpLen === 0 || cpLen > ASK_QUESTION_MAX_CP) {
-        throw new JsonRpcError(-32602, `question must be 1 to ${ASK_QUESTION_MAX_CP} characters`);
+      if (cpLen === 0 || cpLen > QUERY_INPUT_MAX_CP) {
+        throw new JsonRpcError(-32602, `query must be 1 to ${QUERY_INPUT_MAX_CP} characters`);
       }
-      if (args.limit !== undefined && (typeof args.limit !== "number" || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > ASK_HTTP_LIMIT_MAX)) {
-        throw new JsonRpcError(-32602, `limit must be an integer between 1 and ${ASK_HTTP_LIMIT_MAX}`);
+      if (args.limit !== undefined && (typeof args.limit !== "number" || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > QUERY_HTTP_LIMIT_MAX)) {
+        throw new JsonRpcError(-32602, `limit must be an integer between 1 and ${QUERY_HTTP_LIMIT_MAX}`);
       }
       if (args.under !== undefined && (!validAtomId(args.under) || /[\u0000-\u001f\u007f]/.test(args.under))) {
         throw new JsonRpcError(-32602, "under must be a non-empty valid atom ID");
@@ -1006,9 +1006,9 @@ export async function callTool(
         gateTarget.key,
         signal,
         () =>
-          runAsk(kernel, ctx.vec, asker, {
-            question: trimmed,
-            limit: (args.limit as number | undefined) ?? ASK_HTTP_LIMIT_DEFAULT,
+          runQuery(kernel, ctx.vec, asker, {
+            query: trimmed,
+            limit: (args.limit as number | undefined) ?? QUERY_HTTP_LIMIT_DEFAULT,
             under: args.under as Id | undefined,
             type: args.type as string | undefined,
             updated_since: updatedSince,
@@ -1018,10 +1018,10 @@ export async function callTool(
         { subKey: gateTarget.subKey, subWaitMax: gateTarget.subWaitMax },
       );
       ctx.agentReads?.record(asker);
-      const untrusted = frameAskPayload(found, LIST_LIMIT_BYTES);
+      const untrusted = frameQueryPayload(found, LIST_LIMIT_BYTES);
       const result = untrustedToolResult(
         {
-          tool: "ask",
+          tool: "query",
           count: untrusted.passages.length,
           meaning: untrusted.meaning,
           calibrated: untrusted.calibrated,

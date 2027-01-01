@@ -6,7 +6,7 @@ tags:
   - semantic
   - graph
   - find
-  - ask
+  - query
   - ffi
 
 summary: |
@@ -18,7 +18,7 @@ summary: |
   extensions), off by default with zero idle cost (`DI14`). A tiny `#![no_std]` zero-dependency Rust
   library (~33 KB macOS arm64, ~8.7 KB Linux x64) loaded via `bun:ffi` accelerates exact `Int8`
   vector scans with TypeScript as fallback and parity oracle. Embedding is always optional; every
-  door — including `ask` returning grounded passages with `sure` levels, deterministic word rescue,
+  door — including `query` returning grounded passages with `sure` levels, deterministic word rescue,
   and up to 3 caller-visible `related` atoms — answers without a model. Documents the Flownet
   native-library question at the top, Qdrant source findings pinned to `59dc45d1027ff33546093a6448b28a53d719544b`,
   measured model/speed/memory tables with honest limits, the two-road filter, passage-only
@@ -29,7 +29,7 @@ queries:
   - "How will avioos find anything by tree, words, meaning, and relations?"
   - "Why does Atom keep vectors and graph edges in one store without Qdrant?"
   - "How fast is exact Int8 scan with a zero-dependency Rust bun:ffi library?"
-  - "How does the planned ask tool work with and without an embedding model?"
+  - "How does the planned query tool work with and without an embedding model?"
   - "What did we take from Qdrant's source code?"
   - "How do atom_vec, vec_state, vec_queue, atom_edge, and atom_link_pending work on SQLite and PostgreSQL?"
   - "Why must atom_vec use a normal ROWID table in SQLite?"
@@ -37,7 +37,7 @@ queries:
   - "Why does rank fusion hurt pure meaning queries?"
   - "When would Atom revisit an external vector index such as Qdrant?"
   - "How much disk and memory do 0, 1,000, and 100,000 atoms pay?"
-  - "What is the PR sequence for meaning, graph, and ask?"
+  - "What is the PR sequence for meaning, graph, and query?"
 
   - "find-anything"
   - "the-meaning-and-relations"
@@ -46,7 +46,7 @@ queries:
   - "vec_queue"
   - "atom_edge"
   - "atom_link_pending"
-  - "ask tool"
+  - "query tool"
   - "bun:ffi"
   - "Int8 scalar quantization"
   - "qwen3-embedding:0.6b"
@@ -62,10 +62,10 @@ queries:
 > `backlinks`, and `related` endpoints + MCP tools) are built on the server. Format **19** derived
 > vector storage, `VectorIndex`, `vec-scan`, `embedder`, `passages`, background `VecFiller` /
 > `VecSync` (`e5`), and server `VecRuntime` (`e6`: lazy native scanner, outage backoff,
-> `needs_consent` fail-closed `/api/show` guard, and question path), `POST /api/v1/ask`, and MCP
-> `ask` (step `f`), the Inspector Info sections (`d6`), and pressable note links in the reader
+> `needs_consent` fail-closed `/api/show` guard, and question path), `POST /api/v1/query`, and MCP
+> `query` (step `f`), the Inspector Info sections (`d6`), and pressable note links in the reader
 > (`d7`), **Settings › Search by meaning**, and the `⌘K` "Close in meaning" box (step `g`) are built
-> (see `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM13`, `SM17`, and `GR1`–`GR7`).
+> (see `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM14`, `SM17`, and `GR1`–`GR7`).
 > Priority: **English first**, keeping existing `SC9` Turkish `I/ı/İ/i` folding and pluggable
 > embedder/model seams intact so other languages can follow without rework.
 
@@ -85,7 +85,7 @@ library and its cross-target build/signing are proven.
 - **One store.** No Qdrant child process, no embedded graph database. Vectors (`atom_vec`),
   `vec_state`, `vec_queue`, and relations (`atom_edge`, `atom_link_pending`) live in Atom's own
   SQLite or stock PostgreSQL 16+ database (zero required extensions).
-- **Embedding is always optional.** Core lexical search, relations/backlinks, and `ask` all answer
+- **Embedding is always optional.** Core lexical search, relations/backlinks, and `query` all answer
   without a model. Turning a model on enriches the same door and answer shape.
 - **Core, off by default.** No package store is required. Unconfigured instances (and enabled
   instances with nothing waiting to be embedded) run zero background fill timers (`DI14`).
@@ -99,7 +99,7 @@ library and its cross-target build/signing are proven.
 - **No HNSW and no 1-bit quantization on day one.** Exact `Int8` scan via `bun:ffi` takes `7.3 ms`
   at 500k × 1024-d on M4 Max with zero recall loss; RAM, not CPU time, is the real limit.
 - **No blind rank fusion by default.** In our trial, fusing meaning and word ranks hurt pure
-  meaning queries sharply (rank 1 dropped from `6/12` to `1–2/12`). `ask` still always runs words
+  meaning queries sharply (rank 1 dropped from `6/12` to `1–2/12`). `query` still always runs words
   alongside meaning using a deterministic rescue join (`SM5`).
 
 ---
@@ -370,8 +370,8 @@ Small PRs, rules first, each reviewed and preflighted before merge:
 | **d6** | Info sections (`"Links to"`, `"Linked from"`, `"Related"`) | **Built** |
 | **d7** | Pressable `[[Plan]]` note links in the sandboxed Markdown reader (blue resolved, dashed unresolved only when complete, `Create “<Name>”?` app `Sheet`, non-shifting bottom status, focus return on Cancel) | **Built** |
 | **e** | Format 19: pluggable embedder config (default local Ollama no `A27`; typed/private-HTTP `A47`; outside HTTPS `A27`), Vault/`CL16` origin-bound keys, `store['vec_gen']`, `probe_vec` cosine check, `vec_queue` (`retry_at` +60 s) + `vec_state`, `atom_vec` (normal `ROWID` / `bytea`), two-road scan + live `content_hash` + `input_hash`, background `VecFiller`/`VecSync`, and server `VecRuntime` | **Built** (off by default, `DI14`; Settings › Search by meaning built) |
-| **f** | `ask` (`POST /api/v1/ask` and MCP `ask` tool): passages up to ~1,500 cp, `score`, 3-step `sure` (unmeasured models self-calibrate from 24 public pairs; `calibrated: false` keeps meaning-only hits `low`), deterministic word rescue (measured on the 50-question set), `found_by`, `meaning` status, up to 3 `related` atoms | **Built** — works with or without a model; future door open for agents/flows to propose `queries:` |
-| **g** | `⌘K` shell box integration (two-request flow with `~500 ms` pause; `"Close in meaning"`; pictures approved by owner before code) | **Built** — only calibrated `high`/`middling`, max 5, no scores/badges/yellow marks, silent on `off` (0 `/ask` calls via `meaningStatus`), `unavailable` (no rows, no notice), `catching_up` (ready rows shown, no notice) |
+| **f** | `query` (`POST /api/v1/query` and MCP `query` tool): passages up to ~1,500 cp, `score`, 3-step `sure` (unmeasured models self-calibrate from 24 public pairs; `calibrated: false` keeps meaning-only hits `low`), deterministic word rescue (measured on the 50-question set), `found_by`, `meaning` status, up to 3 `related` atoms | **Built** — renamed from `ask` in one cut with no alias (`SM14`); works with or without a model |
+| **g** | `⌘K` shell box integration (two-request flow with `~500 ms` pause; `"Close in meaning"`; pictures approved by owner before code) | **Built** — only calibrated `high`/`middling`, max 5, no scores/badges/yellow marks, silent on `off` (0 `/api/v1/query` calls via `meaningStatus`), `unavailable` (no rows, no notice), `catching_up` (ready rows shown, no notice) |
 
 ## Open questions for the owner
 

@@ -562,7 +562,7 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     const boundSess = await initSession(atom, aliceBoundToken);
     const boundToolsRes = await rpcPost(atom, aliceBoundToken, { jsonrpc: "2.0", id: 2, method: "tools/list" }, { "mcp-session-id": boundSess.sessionId });
     const boundTools = ((await boundToolsRes.json()) as { result: { tools: Array<{ name: string }> } }).result.tools;
-    expect(boundTools.map(t => t.name).sort()).toEqual(["ask", "atom_backlinks", "atom_get", "atom_list_children", "atom_list_roots", "atom_related", "atom_search", "file_read", "grep", "tree"]);
+    expect(boundTools.map(t => t.name).sort()).toEqual(["atom_backlinks", "atom_get", "atom_list_children", "atom_list_roots", "atom_related", "atom_search", "file_read", "grep", "query", "tree"]);
 
     // Calling atom_search with bound token succeeds and returns only matches inside scope.atoms (clipped).
     const boundSearchRes = await rpcPost(
@@ -585,7 +585,7 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     const aliceSess = await initSession(atom, aliceToken);
     const aliceToolsRes = await rpcPost(atom, aliceToken, { jsonrpc: "2.0", id: 2, method: "tools/list" }, { "mcp-session-id": aliceSess.sessionId });
     const aliceTools = ((await aliceToolsRes.json()) as { result: { tools: Array<{ name: string; annotations: { readOnlyHint: boolean } }> } }).result.tools;
-    expect(aliceTools.map(t => t.name).sort()).toEqual(["ask", "atom_backlinks", "atom_get", "atom_list_children", "atom_list_roots", "atom_related", "atom_search", "file_read", "grep", "tree"]);
+    expect(aliceTools.map(t => t.name).sort()).toEqual(["atom_backlinks", "atom_get", "atom_list_children", "atom_list_roots", "atom_related", "atom_search", "file_read", "grep", "query", "tree"]);
     expect(aliceTools.every(t => t.annotations.readOnlyHint)).toBe(true);
 
     const searchRes = await rpcPost(
@@ -1861,21 +1861,21 @@ export default class Engine {
       return b.result.tools.map(t => t.name);
     };
 
-    expect(await listNames(aliceEditOnlyToken)).toEqual(["atom_search", "atom_get", "atom_update", "atom_backlinks", "atom_related", "ask", "file_read", "file_write"]);
-    expect(await listNames(aliceDeleteOnlyToken)).toEqual(["atom_search", "atom_get", "atom_delete", "atom_backlinks", "atom_related", "ask", "file_read"]);
+    expect(await listNames(aliceEditOnlyToken)).toEqual(["atom_search", "atom_get", "atom_update", "atom_backlinks", "atom_related", "query", "file_read", "file_write"]);
+    expect(await listNames(aliceDeleteOnlyToken)).toEqual(["atom_search", "atom_get", "atom_delete", "atom_backlinks", "atom_related", "query", "file_read"]);
     expect(await listNames(aliceWriteToken)).toEqual([
       "atom_search", "atom_get", "atom_list_roots", "atom_list_children",
       "atom_create", "atom_update", "atom_move", "atom_copy", "atom_delete",
-      "atom_backlinks", "atom_related", "ask",
+      "atom_backlinks", "atom_related", "query",
       "file_read", "file_write", "tree", "grep",
     ]);
     expect(await listNames(aliceFlowOnlyToken)).toEqual(["flow_run"]);
-    expect(await listNames(aliceFlowListToken)).toEqual(["atom_search", "atom_get", "flow_list", "flow_run", "atom_backlinks", "atom_related", "ask", "file_read"]);
+    expect(await listNames(aliceFlowListToken)).toEqual(["atom_search", "atom_get", "flow_list", "flow_run", "atom_backlinks", "atom_related", "query", "file_read"]);
     expect(await listNames(adminAllToken)).toEqual([
       "atom_search", "atom_get", "atom_list_roots", "atom_list_children",
       "atom_create", "atom_update", "atom_move", "atom_copy", "atom_delete",
       "flow_list", "flow_run",
-      "atom_backlinks", "atom_related", "ask",
+      "atom_backlinks", "atom_related", "query",
       "file_read", "file_write", "tree", "grep",
     ]);
 
