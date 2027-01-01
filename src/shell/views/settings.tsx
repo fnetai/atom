@@ -21,14 +21,22 @@ import { locale } from "../when";
 import { asWords } from "../wording";
 import { said } from "../words";
 import { ListDetail, type ListDetailEntry } from "../ui/list-detail";
+import { ensureCss } from "../ui/css";
 import { lazyPart } from "../lazy-part";
 import meaningSettingsCss from "./meaning-settings.css" with { type: "file" };
+import settingsCss from "./settings.css" with { type: "file" };
 import { RemoveKeySheet } from "./remove-key-sheet";
 
 const MeaningDetail = lazyPart<{ isAdmin: boolean }>({
   load: () => import("./meaning-settings").then(m => m.MeaningDetail),
   styles: [meaningSettingsCss],
 });
+
+/** SH4: loads Settings CSS alongside the lazy view chunk (zero FOUC, keeps compiled Home <= 150 KiB). */
+export async function readySettings(): Promise<typeof Settings> {
+  await ensureCss(settingsCss);
+  return Settings;
+}
 
 interface NotificationStatus {
   supported: boolean;

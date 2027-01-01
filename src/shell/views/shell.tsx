@@ -46,7 +46,6 @@ import findCss from "./find.css" with { type: "file" };
 import inspectorCss from "./inspector.css" with { type: "file" };
 import newFileSheetCss from "./new-file-sheet.css" with { type: "file" };
 import proofFieldsCss from "./proof-fields.css" with { type: "file" };
-import settingsCss from "./settings.css" with { type: "file" };
 import sitesCss from "./sites.css" with { type: "file" };
 import vaultCss from "./vault.css" with { type: "file" };
 import waitingCss from "./waiting.css" with { type: "file" };
@@ -110,7 +109,7 @@ const You = lazyView(
     </>
   ),
 );
-const SettingsView = lazyView(() => import("./settings").then(m => m.Settings), [...ldCss, settingsCss, proofFieldsCss]);
+const SettingsView = lazyView(() => import("./settings").then(m => m.readySettings()), [...ldCss, proofFieldsCss]);
 const AppView = lazyView(() => import("./app-view").then(m => m.AppView), [draftBarCss, appViewCss, sheetCss, undoToastCss]);
 const Find = lazyView(() => import("./find").then(m => m.Find), [emptyViewCss, partsCss, actionMenuCss, findCss], "quiet");
 /** SH13: the sheet that asks consent, only when an app asks it. */
