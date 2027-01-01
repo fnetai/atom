@@ -190,7 +190,7 @@ export function extractAskWordPlan(question: string): AskWordPlan {
 function readFieldValue(doc: Record<string, unknown>, parts: readonly string[]): unknown {
   let cur: unknown = doc;
   for (const part of parts) {
-    if (typeof cur !== "object" || cur === null || Array.isArray(cur)) return undefined;
+    if (typeof cur !== "object" || cur === null || Array.isArray(cur) || !Object.hasOwn(cur, part)) return undefined;
     cur = (cur as Record<string, unknown>)[part];
   }
   return cur;

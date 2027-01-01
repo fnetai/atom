@@ -359,6 +359,71 @@ async function runCommonAndInvarianceSuite(
   );
   expect(closedOnlyIdx.hits).toEqual([]);
   expect(closedOnlyIdx.more).toBe(absentIdx.more);
+
+  // --- Road 3 name-matching edge cases (Kernel Reviewer fixes) ---
+  // Accented exact name ("Café" queried as "cafe"), punctuation-joined names ("Plan: Q1",
+  // "Plan—notes", "foo:bar"), short 2-char name ("AI Guide"), and substring trap ("education plan").
+  const cafeNote = await kernel.create(
+    { parent_id: icFolder.id, doc: { name: "Café", type: "atom.file.markdown", text: "# Drink\n\nEspresso." } },
+    rootUser,
+  );
+  const colonNote = await kernel.create(
+    { parent_id: icFolder.id, doc: { name: "Plan: Q1", type: "atom.file.markdown", text: "# Notes\n\nSummary." } },
+    rootUser,
+  );
+  const emdashNote = await kernel.create(
+    { parent_id: icFolder.id, doc: { name: "Schedule—notes", type: "atom.file.markdown", text: "# Body\n\nBlank." } },
+    rootUser,
+  );
+  const joinNote = await kernel.create(
+    { parent_id: icFolder.id, doc: { name: "alpha:barbaz", type: "atom.file.markdown", text: "# Body\n\nBlank." } },
+    rootUser,
+  );
+  const shortNameNote = await kernel.create(
+    { parent_id: icFolder.id, doc: { name: "AI Guide", type: "atom.file.markdown", text: "# Body\n\nOverview." } },
+    rootUser,
+  );
+  const eduNote = await kernel.create(
+    { parent_id: icFolder.id, doc: { name: "Education Zyxwv", type: "atom.file.markdown", text: "# Body\n\nNo feline." } },
+    rootUser,
+  );
+  const catNote = await kernel.create(
+    { parent_id: icFolder.id, doc: { name: "Cat Zyxwv", type: "atom.file.markdown", text: "# Body\n\nFeline." } },
+    rootUser,
+  );
+
+  const cafeRes = await withSearchBounds({ placesMost: 0 }, () =>
+    kernel.askWordSearchAs(rootUser, "atom.get", "cafe", { limit: 5, place: { under: icFolder.id } }),
+  );
+  expect(cafeRes.hits.some(h => h.id === cafeNote.id && h.sure === "high")).toBe(true);
+
+  const colonRes = await withSearchBounds({ placesMost: 0 }, () =>
+    kernel.askWordSearchAs(rootUser, "atom.get", "plan", { limit: 5, place: { under: icFolder.id } }),
+  );
+  expect(colonRes.hits.some(h => h.id === colonNote.id && h.sure === "middling")).toBe(true);
+
+  const emdashRes = await withSearchBounds({ placesMost: 0 }, () =>
+    kernel.askWordSearchAs(rootUser, "atom.get", "schedule", { limit: 5, place: { under: icFolder.id } }),
+  );
+  expect(emdashRes.hits.some(h => h.id === emdashNote.id && h.sure === "middling")).toBe(true);
+
+  if (engine === "postgres") {
+    const joinRes = await withSearchBounds({ placesMost: 0 }, () =>
+      kernel.askWordSearchAs(rootUser, "atom.get", "barbaz", { limit: 5, place: { under: icFolder.id } }),
+    );
+    expect(joinRes.hits.some(h => h.id === joinNote.id && h.sure === "middling")).toBe(true);
+  }
+
+  const aiRes = await withSearchBounds({ placesMost: 0 }, () =>
+    kernel.askWordSearchAs(rootUser, "atom.get", "ai", { limit: 5, place: { under: icFolder.id } }),
+  );
+  expect(aiRes.hits.some(h => h.id === shortNameNote.id && h.sure === "middling")).toBe(true);
+
+  const catRes = await withSearchBounds({ placesMost: 0 }, () =>
+    kernel.askWordSearchAs(rootUser, "atom.get", "cat zyxwv", { limit: 5, place: { under: icFolder.id } }),
+  );
+  expect(catRes.hits[0]?.id).toBe(catNote.id);
+  expect(catRes.hits.find(h => h.id === eduNote.id)?.matchedWords).toBe(1);
 }
 
 describe("askWordSearchAs integration (SQLite + PostgreSQL parity)", () => {

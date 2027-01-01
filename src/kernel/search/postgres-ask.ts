@@ -690,16 +690,13 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
   };
   const capPlusOne = perWordCap + 1;
 
-  // 1. Exact name match (up to 100 cp), scoped by `spans` when `!everywhere`.
+  // 1. Exact name match (up to 100 cp), scoped by `spans` when `!everywhere` and excluding `ID_NAMED_TYPES`.
+  //    Always query both `word = 0` (folded) and `word = 2` (accent-stripped) so accented names
+  //    like "Café" match unaccented "cafe" where `foldedKey === strippedKey`.
   if (plan.checkExactName) {
     const foldedKey = normalizeNameSep(plan.foldedQuestion);
     const strippedKey = normalizeNameSep(plan.strippedQuestion);
-    const exParams: unknown[] = [foldedKey, outLo, outHi];
-    let keyCond = `nk.word = 0 AND nk.key = $1`;
-    if (strippedKey !== foldedKey) {
-      exParams.push(strippedKey);
-      keyCond = `((nk.word = 0 AND nk.key = $1) OR (nk.word = 2 AND nk.key = $${exParams.length}))`;
-    }
+    const exParams: unknown[] = [foldedKey, strippedKey, outLo, outHi, ID_NAMED_TYPE_LIST];
     let spanJoin = "";
     if (!everywhere) {
       exParams.push(loArr);
@@ -709,17 +706,23 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
       spanJoin = `AND EXISTS (SELECT 1 FROM UNNEST($${pLo}::text[], $${pHi}::text[]) AS sp(lo, hi) WHERE a.path >= sp.lo AND a.path < sp.hi)`;
     }
     const keyRows = (await pg.unsafe(
-      `SELECT nk.id FROM name_key nk JOIN atom a ON a.id = nk.id WHERE ${keyCond} AND NOT (a.path >= $2 AND a.path < $3) ${spanJoin} LIMIT 200`,
+      `SELECT nk.id FROM name_key nk JOIN atom a ON a.id = nk.id
+       WHERE ((nk.word = 0 AND nk.key = $1) OR (nk.word = 2 AND nk.key = $2))
+         AND NOT (a.type = ANY($5::text[]))
+         AND NOT (a.path >= $3 AND a.path < $4)
+         ${spanJoin}
+       LIMIT 201`,
       exParams,
     )) as { id: Id }[];
-    for (const r of keyRows) exactNameIds.add(r.id);
+    if (keyRows.length > 200) truncated = true;
+    for (let j = 0; j < Math.min(keyRows.length, 200); j++) exactNameIds.add(keyRows[j]!.id);
   }
 
   // 2. Batch `atom_text` unordered posting lookup across all slots in ONE `UNION ALL` query.
   const overCapSlots: number[] = [];
   if (plan.slots.length > 0) {
     const textBranches: string[] = [];
-    const textParams: unknown[] = [outLo, outHi];
+    const textParams: unknown[] = [outLo, outHi, ID_NAMED_TYPE_LIST];
     let spanCond = "";
     if (!everywhere) {
       textParams.push(loArr);
@@ -731,7 +734,7 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
     for (let i = 0; i < plan.slots.length; i++) {
       textParams.push(plan.slots[i]!.pgTsQuery);
       textBranches.push(
-        `(SELECT ${i}::int AS slot_idx, t.id FROM atom_text t JOIN atom a ON a.id = t.id WHERE t.tsv @@ $${textParams.length}::tsquery AND NOT (a.path >= $1 AND a.path < $2) ${spanCond} LIMIT ${capPlusOne})`,
+        `(SELECT ${i}::int AS slot_idx, t.id FROM atom_text t JOIN atom a ON a.id = t.id WHERE t.tsv @@ $${textParams.length}::tsquery AND NOT (a.type = ANY($3::text[])) AND NOT (a.path >= $1 AND a.path < $2) ${spanCond} LIMIT ${capPlusOne})`,
       );
     }
     const textRows = (await pg.unsafe(textBranches.join(" UNION ALL "), textParams)) as { slot_idx: number; id: Id }[];
@@ -753,21 +756,33 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
     }
   }
 
-  // 3. Single covering B-tree Index Only Scan against `name_key (word, key, id)` (`COLLATE "C"`),
-  //    scoped to `spans` when `!everywhere`.
+  // 3. Name lookup on Road 3:
+  //    - Covering B-tree Index Only Scan against `name_key (word, key, id)` (`COLLATE "C"`) using
+  //      `[form, form || U+FFFF)` so punctuation after a word (`"Plan: Q1"`, `"Plan?"`, `"Plan—notes"`)
+  //      is never missed.
+  //    - Single combined regex pass on `name_text` to catch punctuation-joined interior tokens
+  //      (`"foo:bar"` where `WORD_BREAKS` never emits a `word = 3` key for `"bar"`).
+  //    - Inserts IDs with mask bit `0` and deduplicates by `id` so `addNameBits(row.name, mask)`
+  //      computes exact Unicode-aware word-boundary bits without substring inflation or false counts.
   const nameSlotIdxs: number[] = [];
   const nameLoKeys: string[] = [];
   const nameHiKeys: string[] = [];
+  const allFormsEscaped: string[] = [];
+  const seenForm = new Set<string>();
   for (let i = 0; i < plan.slots.length; i++) {
     for (const form of plan.slots[i]!.forms) {
       if (form.length === 0) continue;
       nameSlotIdxs.push(i);
       nameLoKeys.push(form);
-      nameHiKeys.push(form + "0");
+      nameHiKeys.push(form + "\uffff");
+      if (!seenForm.has(form)) {
+        seenForm.add(form);
+        allFormsEscaped.push(escapePgRegex(form));
+      }
     }
   }
   if (nameSlotIdxs.length > 0) {
-    const nParams: unknown[] = [nameSlotIdxs, nameLoKeys, nameHiKeys, capPlusOne, outLo, outHi];
+    const nParams: unknown[] = [nameSlotIdxs, nameLoKeys, nameHiKeys, capPlusOne, outLo, outHi, ID_NAMED_TYPE_LIST];
     let nSpanCond = "";
     if (!everywhere) {
       nParams.push(loArr);
@@ -784,29 +799,59 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
          SELECT k.id FROM name_key k
          JOIN atom a ON a.id = k.id
          WHERE k.word = w.word AND k.key >= v.lo_k AND k.key < v.hi_k
+           AND NOT (a.type = ANY($7::text[]))
            AND NOT (a.path >= $5 AND a.path < $6)
            ${nSpanCond}
          LIMIT $4
        ) nk`,
       nParams,
     )) as { slot_idx: number; id: Id }[];
-    const nameSeen = new Array<number>(plan.slots.length).fill(0);
+    const seenNameIds = Array.from({ length: plan.slots.length }, () => new Set<Id>());
     for (const r of nameRows) {
       const idx = r.slot_idx;
-      const n = nameSeen[idx]!;
-      if (n >= perWordCap) {
+      const set = seenNameIds[idx]!;
+      if (set.has(r.id)) continue;
+      if (set.size >= perWordCap) {
         truncated = true;
         continue;
       }
-      nameSeen[idx] = n + 1;
-      addCand(r.id, 1 << idx);
+      set.add(r.id);
+      addCand(r.id, 0);
+    }
+
+    // Catch punctuation-joined interior tokens (e.g. `"foo:bar"`). Note: POSIX `\m...\M` depends
+    // on DB `LC_CTYPE` for non-ASCII scripts, so `addNameBits(row.name, mask)` re-validates all
+    // matches via Unicode-aware `wordsOf(strip(row.name))`.
+    if (allFormsEscaped.length > 0) {
+      const rxParams: unknown[] = [`\\m(${allFormsEscaped.join("|")})\\M`, outLo, outHi, ID_NAMED_TYPE_LIST];
+      let rxSpanCond = "";
+      if (!everywhere) {
+        rxParams.push(loArr);
+        const pLo = rxParams.length;
+        rxParams.push(hiArr);
+        const pHi = rxParams.length;
+        rxSpanCond = `AND EXISTS (SELECT 1 FROM UNNEST($${pLo}::text[], $${pHi}::text[]) AS sp(lo, hi) WHERE a.path >= sp.lo AND a.path < sp.hi)`;
+      }
+      const rxRows = (await pg.unsafe(
+        `SELECT nt.id FROM name_text nt
+         JOIN atom a ON a.id = nt.id
+         WHERE nt.plain ~ $1
+           AND NOT (a.type = ANY($4::text[]))
+           AND NOT (a.path >= $2 AND a.path < $3)
+           ${rxSpanCond}
+         LIMIT ${capPlusOne}`,
+        rxParams,
+      )) as { id: Id }[];
+      if (rxRows.length > perWordCap) truncated = true;
+      const rxTake = Math.min(rxRows.length, perWordCap);
+      for (let j = 0; j < rxTake; j++) addCand(rxRows[j]!.id, 0);
     }
   }
 
   // 4. All-common intersection (1a): when 2+ slots exceeded `perWordCap`, query them TOGETHER
   //    (`a & b & c`), falling back to one `UNION ALL` of pairs if empty.
   if (overCapSlots.length >= 2) {
-    const intParams: unknown[] = [outLo, outHi];
+    const intParams: unknown[] = [outLo, outHi, ID_NAMED_TYPE_LIST];
     let intSpanCond = "";
     if (!everywhere) {
       intParams.push(loArr);
@@ -818,7 +863,7 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
     const allTsQ = overCapSlots.map(i => `(${plan.slots[i]!.pgTsQuery})`).join(" & ");
     intParams.push(allTsQ);
     const interRows = (await pg.unsafe(
-      `SELECT t.id FROM atom_text t JOIN atom a ON a.id = t.id WHERE t.tsv @@ $${intParams.length}::tsquery AND NOT (a.path >= $1 AND a.path < $2) ${intSpanCond} LIMIT ${perWordCap}`,
+      `SELECT t.id FROM atom_text t JOIN atom a ON a.id = t.id WHERE t.tsv @@ $${intParams.length}::tsquery AND NOT (a.type = ANY($3::text[])) AND NOT (a.path >= $1 AND a.path < $2) ${intSpanCond} LIMIT ${perWordCap}`,
       intParams,
     )) as { id: Id }[];
     let allMask = 0;
@@ -829,7 +874,7 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
       const capSlots = overCapSlots.slice(0, INTERSECTION_PAIR_CAP);
       const pairBranches: string[] = [];
       const pairMasks: number[] = [];
-      const pairParams: unknown[] = [outLo, outHi];
+      const pairParams: unknown[] = [outLo, outHi, ID_NAMED_TYPE_LIST];
       let pSpanCond = "";
       if (!everywhere) {
         pairParams.push(loArr);
@@ -846,7 +891,7 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
           pairMasks.push((1 << ia) | (1 << ib));
           pairParams.push(`(${plan.slots[ia]!.pgTsQuery}) & (${plan.slots[ib]!.pgTsQuery})`);
           pairBranches.push(
-            `(SELECT ${pIdx}::int AS pair_idx, t.id FROM atom_text t JOIN atom a ON a.id = t.id WHERE t.tsv @@ $${pairParams.length}::tsquery AND NOT (a.path >= $1 AND a.path < $2) ${pSpanCond} LIMIT ${perWordCap})`,
+            `(SELECT ${pIdx}::int AS pair_idx, t.id FROM atom_text t JOIN atom a ON a.id = t.id WHERE t.tsv @@ $${pairParams.length}::tsquery AND NOT (a.type = ANY($3::text[])) AND NOT (a.path >= $1 AND a.path < $2) ${pSpanCond} LIMIT ${perWordCap})`,
           );
         }
       }
@@ -896,13 +941,15 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
 
   const metas: CandMeta[] = [];
   for (const row of seenRows) {
-    if (secretIdSet.has(row.id) || inSecretCut(row.path)) continue;
+    if (ID_NAMED_TYPES.has(row.type) || secretIdSet.has(row.id) || inSecretCut(row.path)) continue;
     if (!matchesBound(row) || !matchesPlace(row.path)) continue;
     const mask = candMask.get(row.id) ?? 0;
     const nameEquals =
       exactNameIds.has(row.id) &&
       (fold(row.name.trim()) === plan.foldedQuestion || strip(row.name.trim()) === plan.strippedQuestion);
     const fullMask = addNameBits(row.name, mask);
+    // Drop substring-only `name_key` / `name_text` candidates with zero whole-word match.
+    if (!nameEquals && fullMask === 0) continue;
     metas.push({ row, nameEquals, wordCount: popcount16(fullMask) });
   }
 

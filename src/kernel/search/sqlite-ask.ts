@@ -22,12 +22,16 @@ import type { SqliteSearchHost } from "./sqlite";
 import type { SqlitePartialRow, SqlitePlaceSeenRow, SqliteQueryHandle } from "./sqlite-partial";
 import { sqlitePlacesSql, SQLITE_SEARCH_OUT } from "./sqlite-places";
 
-const SQLITE_ASK_NAME_KEY_EVERYWHERE_SQL = `select k.id from name_key k cross join atom a on a.id = k.id where k.word = $word and k.key = $key and ${SQLITE_SEARCH_OUT} limit $limit`;
-const SQLITE_ASK_NAME_KEY_SCOPED_SQL = `with _sp(lo, hi) as materialized (select value->>0, value->>1 from json_each($spans)) select k.id from name_key k cross join atom a on a.id = k.id where k.word = $word and k.key = $key and exists (select 1 from _sp p where a.path >= p.lo and a.path < p.hi) and ${SQLITE_SEARCH_OUT} limit $limit`;
-const SQLITE_ASK_TEXT_EVERYWHERE_SQL = `select r.id from atom_text t cross join atom_text_row r indexed by atom_ix_text_row on r.row = t.rowid cross join atom a on a.id = r.id where atom_text match $q and ${SQLITE_SEARCH_OUT} order by t.rowid desc limit $limit`;
-const SQLITE_ASK_TEXT_SCOPED_SQL = `with _sp(lo, hi) as materialized (select value->>0, value->>1 from json_each($spans)) select r.id from atom_text t cross join atom_text_row r indexed by atom_ix_text_row on r.row = t.rowid cross join atom a on a.id = r.id where atom_text match $q and exists (select 1 from _sp p where a.path >= p.lo and a.path < p.hi) and ${SQLITE_SEARCH_OUT} order by t.rowid desc limit $limit`;
-const SQLITE_ASK_NAME_EVERYWHERE_SQL = `select r.id from name_text t cross join name_row r indexed by atom_ix_name_row on r.row = t.rowid cross join atom a on a.id = r.id where name_text match $q and ${SQLITE_SEARCH_OUT} limit $limit`;
-const SQLITE_ASK_NAME_SCOPED_SQL = `with _sp(lo, hi) as materialized (select value->>0, value->>1 from json_each($spans)) select r.id from name_text t cross join name_row r indexed by atom_ix_name_row on r.row = t.rowid cross join atom a on a.id = r.id where name_text match $q and exists (select 1 from _sp p where a.path >= p.lo and a.path < p.hi) and ${SQLITE_SEARCH_OUT} limit $limit`;
+const ID_NAMED_SQL = [...ID_NAMED_TYPES].map(t => `'${t}'`).join(", ");
+const SQLITE_ASK_NOT_ID_NAMED = `a.type not in (${ID_NAMED_SQL})`;
+const SQLITE_ASK_NAME_KEY_EVERYWHERE_SQL = `select k.id from name_key k cross join atom a on a.id = k.id where k.word = $word and k.key = $key and ${SQLITE_ASK_NOT_ID_NAMED} and ${SQLITE_SEARCH_OUT} limit $limit`;
+const SQLITE_ASK_NAME_KEY_SCOPED_SQL = `with _sp(lo, hi) as materialized (select value->>0, value->>1 from json_each($spans)) select k.id from name_key k cross join atom a on a.id = k.id where k.word = $word and k.key = $key and ${SQLITE_ASK_NOT_ID_NAMED} and exists (select 1 from _sp p where a.path >= p.lo and a.path < p.hi) and ${SQLITE_SEARCH_OUT} limit $limit`;
+const SQLITE_ASK_NAME_KEY_RANGE_EVERYWHERE_SQL = `select k.id from name_key k cross join atom a on a.id = k.id where k.word in (2, 3) and k.key >= $lo and k.key < $hi and ${SQLITE_ASK_NOT_ID_NAMED} and ${SQLITE_SEARCH_OUT} limit $limit`;
+const SQLITE_ASK_NAME_KEY_RANGE_SCOPED_SQL = `with _sp(lo, hi) as materialized (select value->>0, value->>1 from json_each($spans)) select k.id from name_key k cross join atom a on a.id = k.id where k.word in (2, 3) and k.key >= $lo and k.key < $hi and ${SQLITE_ASK_NOT_ID_NAMED} and exists (select 1 from _sp p where a.path >= p.lo and a.path < p.hi) and ${SQLITE_SEARCH_OUT} limit $limit`;
+const SQLITE_ASK_TEXT_EVERYWHERE_SQL = `select r.id from atom_text t cross join atom_text_row r indexed by atom_ix_text_row on r.row = t.rowid cross join atom a on a.id = r.id where atom_text match $q and ${SQLITE_ASK_NOT_ID_NAMED} and ${SQLITE_SEARCH_OUT} order by t.rowid desc limit $limit`;
+const SQLITE_ASK_TEXT_SCOPED_SQL = `with _sp(lo, hi) as materialized (select value->>0, value->>1 from json_each($spans)) select r.id from atom_text t cross join atom_text_row r indexed by atom_ix_text_row on r.row = t.rowid cross join atom a on a.id = r.id where atom_text match $q and ${SQLITE_ASK_NOT_ID_NAMED} and exists (select 1 from _sp p where a.path >= p.lo and a.path < p.hi) and ${SQLITE_SEARCH_OUT} order by t.rowid desc limit $limit`;
+const SQLITE_ASK_NAME_EVERYWHERE_SQL = `select r.id from name_text t cross join name_row r indexed by atom_ix_name_row on r.row = t.rowid cross join atom a on a.id = r.id where name_text match $q and ${SQLITE_ASK_NOT_ID_NAMED} and ${SQLITE_SEARCH_OUT} limit $limit`;
+const SQLITE_ASK_NAME_SCOPED_SQL = `with _sp(lo, hi) as materialized (select value->>0, value->>1 from json_each($spans)) select r.id from name_text t cross join name_row r indexed by atom_ix_name_row on r.row = t.rowid cross join atom a on a.id = r.id where name_text match $q and ${SQLITE_ASK_NOT_ID_NAMED} and exists (select 1 from _sp p where a.path >= p.lo and a.path < p.hi) and ${SQLITE_SEARCH_OUT} limit $limit`;
 const SQLITE_ASK_SEEN_BY_IDS_SQL = `select id, parent_id, path, name, type, system, updated_at from atom where id in (select value from json_each($ids))`;
 const SQLITE_METADATA_BATCH_SIZE = 1_000;
 const INTERSECTION_PAIR_CAP = 6;
@@ -595,21 +599,30 @@ export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
     ? { $outLo: outLo, $outHi: outHi }
     : { $spans: spansJson, $outLo: outLo, $outHi: outHi };
 
-  // 1. Exact name match (up to 100 cp).
+  // 1. Exact name match (up to 100 cp). Always query both `word = 0` (folded) and `word = 2`
+  //    (accent-stripped) so accented names like "Café" match unaccented "cafe" where
+  //    `foldedKey === strippedKey`.
   if (plan.checkExactName) {
     const keyStmt = prepare<{ id: Id }>(everywhere ? SQLITE_ASK_NAME_KEY_EVERYWHERE_SQL : SQLITE_ASK_NAME_KEY_SCOPED_SQL);
     const foldedKey = normalizeNameSep(plan.foldedQuestion);
     const strippedKey = normalizeNameSep(plan.strippedQuestion);
-    for (const r of keyStmt.all({ ...scopeParams, $word: 0, $key: foldedKey, $limit: 200 })) exactNameIds.add(r.id);
-    if (strippedKey !== foldedKey) {
-      for (const r of keyStmt.all({ ...scopeParams, $word: 2, $key: strippedKey, $limit: 200 })) exactNameIds.add(r.id);
-    }
+    const foldRows = keyStmt.all({ ...scopeParams, $word: 0, $key: foldedKey, $limit: 201 });
+    if (foldRows.length > 200) truncated = true;
+    for (let j = 0; j < Math.min(foldRows.length, 200); j++) exactNameIds.add(foldRows[j]!.id);
+    const stripRows = keyStmt.all({ ...scopeParams, $word: 2, $key: strippedKey, $limit: 201 });
+    if (stripRows.length > 200) truncated = true;
+    for (let j = 0; j < Math.min(stripRows.length, 200); j++) exactNameIds.add(stripRows[j]!.id);
   }
 
   // 2. Per-slot FTS5 posting lookup (`ORDER BY t.rowid DESC` is native and cheap in FTS5,
   //    so a single common word returns newest-first!). Track slots that exceeded `perWordCap`.
+  //    For name candidates, insert bit `0` so `addNameBits(row.name, mask)` computes exact
+  //    whole-word bits without substring inflation ("cat" inside "education").
   const textStmt = prepare<{ id: Id }>(everywhere ? SQLITE_ASK_TEXT_EVERYWHERE_SQL : SQLITE_ASK_TEXT_SCOPED_SQL);
   const nameStmt = prepare<{ id: Id }>(everywhere ? SQLITE_ASK_NAME_EVERYWHERE_SQL : SQLITE_ASK_NAME_SCOPED_SQL);
+  const nameRangeStmt = prepare<{ id: Id }>(
+    everywhere ? SQLITE_ASK_NAME_KEY_RANGE_EVERYWHERE_SQL : SQLITE_ASK_NAME_KEY_RANGE_SCOPED_SQL,
+  );
   const overCapSlots: number[] = [];
 
   for (let index = 0; index < plan.slots.length; index++) {
@@ -624,11 +637,30 @@ export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
     const take = overCap ? perWordCap : rows.length;
     for (let j = 0; j < take; j++) addCand(rows[j]!.id, bit);
 
-    const nameRows = nameStmt.all({ ...scopeParams, $q: `plain : ${slot.ftsQuery}`, $limit: perWordCap + 1 });
-    const nameOverCap = nameRows.length > perWordCap;
-    if (nameOverCap) truncated = true;
-    const nameTake = nameOverCap ? perWordCap : nameRows.length;
-    for (let j = 0; j < nameTake; j++) addCand(nameRows[j]!.id, bit);
+    // Split expanded forms into trigram-capable (`>= 3` cp -> FTS5 `name_text`) and short
+    // (`< 3` cp -> `name_key` range lookup, since FTS5 trigram returns 0 rows for `< 3` cp).
+    const longForms: string[] = [];
+    const shortForms: string[] = [];
+    for (const f of slot.forms) {
+      if (f.length === 0) continue;
+      if ([...f].length >= 3) longForms.push(f);
+      else shortForms.push(f);
+    }
+    if (longForms.length > 0) {
+      const nameExpr = longForms.map(f => `"${f.replaceAll('"', '""')}"`).join(" OR ");
+      const nameRows = nameStmt.all({ ...scopeParams, $q: `plain : (${nameExpr})`, $limit: perWordCap + 1 });
+      const nameOverCap = nameRows.length > perWordCap;
+      if (nameOverCap) truncated = true;
+      const nameTake = nameOverCap ? perWordCap : nameRows.length;
+      for (let j = 0; j < nameTake; j++) addCand(nameRows[j]!.id, 0);
+    }
+    for (const sf of shortForms) {
+      const rangeRows = nameRangeStmt.all({ ...scopeParams, $lo: sf, $hi: sf + "\uffff", $limit: perWordCap + 1 });
+      const rOver = rangeRows.length > perWordCap;
+      if (rOver) truncated = true;
+      const rTake = rOver ? perWordCap : rangeRows.length;
+      for (let j = 0; j < rTake; j++) addCand(rangeRows[j]!.id, 0);
+    }
   }
 
   // 3. All-common intersection (1a): when 2+ slots exceeded `perWordCap`, query them TOGETHER
@@ -683,13 +715,15 @@ export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
   const seenRows = loadSeenBatch([...candMask.keys()]);
   const metas: CandMeta[] = [];
   for (const row of seenRows) {
-    if (secretIdSet.has(row.id) || inSecretCut(row.path)) continue;
+    if (ID_NAMED_TYPES.has(row.type) || secretIdSet.has(row.id) || inSecretCut(row.path)) continue;
     if (!matchesBound(row) || !matchesPlace(row.path)) continue;
     const mask = candMask.get(row.id) ?? 0;
     const nameEquals =
       exactNameIds.has(row.id) &&
       (fold(row.name.trim()) === plan.foldedQuestion || strip(row.name.trim()) === plan.strippedQuestion);
     const fullMask = addNameBits(row.name, mask);
+    // Drop substring-only `name_text` candidates that matched no real word boundary.
+    if (!nameEquals && fullMask === 0) continue;
     metas.push({ row, nameEquals, wordCount: popcount16(fullMask) });
   }
 
