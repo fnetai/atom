@@ -1,0 +1,2 @@
+- Bare unquoted `supersedes: [[Note]]` frontmatter links now work just like quoted ones in note bonds, Info, and the built-in Markdown reader.
+- Tags on 100 or more notes no longer join notes automatically in Related.

@@ -452,7 +452,7 @@ function renderPropertyValue(
   if (isQueriesListEntry(entry)) return <QueriesList atomId={atomId} items={entry.value.items} />;
   const tagItems = extractTagChipItems(entry);
   if (tagItems !== null) return <TagChips items={tagItems} />;
-  const supersedesItems = extractSupersedesItems(entry);
+  const supersedesItems = extractSupersedesItems(entry, { formatDate: saidDate, formatDateTime: saidWhenFully });
   if (supersedesItems !== null) {
     const shownItems = supersedesItems.slice(0, PROPERTY_LIST_CHIP_CAP);
     return (

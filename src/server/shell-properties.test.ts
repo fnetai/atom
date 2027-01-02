@@ -690,5 +690,28 @@ describe("properties module: classification, links, escaping, dates, and scale",
 
     expect(extractSupersedesItems({ key: "other", label: "other", value: { kind: "text", text: "Note A" } })).toBeNull();
     expect(extractSupersedesItems({ key: "supersedes", label: "supersedes", value: { kind: "text", text: "   " } })).toBeNull();
+
+    // Bare unquoted YAML `[[...]]` parsed by YAML as nested arrays.
+    const bareSingle = extractProperties("---\nsupersedes: [[Old plan]]\n---\nBody", { supersedes: [["Old plan"]] }, fixedOpts);
+    expect(extractSupersedesItems(bareSingle[0]!)!.map(x => ({ text: x.text, raw: x.raw }))).toEqual([
+      { text: "[[Old plan]]", raw: "[[Old plan]]" },
+    ]);
+    const bareAlias = extractProperties("---\nsupersedes: [[Old plan|Shown]]\n---\nBody", { supersedes: [["Old plan|Shown"]] }, fixedOpts);
+    expect(extractSupersedesItems(bareAlias[0]!)!.map(x => ({ text: x.text, raw: x.raw }))).toEqual([
+      { text: "[[Old plan|Shown]]", raw: "[[Old plan|Shown]]" },
+    ]);
+    const bareMixed = extractProperties(
+      "---\nsupersedes:\n  - [[Old plan]]\n  - Plain Note\n---\nBody",
+      { supersedes: [[["Old plan"]], "Plain Note"] },
+      fixedOpts,
+    );
+    expect(extractSupersedesItems(bareMixed[0]!)!.map(x => ({ text: x.text, raw: x.raw }))).toEqual([
+      { text: "[[Old plan]]", raw: "[[Old plan]]" },
+      { text: "Plain Note", raw: "Plain Note" },
+    ]);
+    const bareBadComma = extractProperties("---\nsupersedes: [[A, b]]\n---\nBody", { supersedes: [["A", "b"]] }, fixedOpts);
+    expect(extractSupersedesItems(bareBadComma[0]!)).toBeNull();
+    const bareBadColon = extractProperties("---\nsupersedes: [[Plan: one]]\n---\nBody", { supersedes: [[{"Plan": "one"}]] }, fixedOpts);
+    expect(extractSupersedesItems(bareBadColon[0]!)).toBeNull();
   });
 });

@@ -1,6 +1,8 @@
 // Shared pure module for reading and formatting Markdown properties in `@avioos/editor`
 // and the shell's Information panel (`src/shell/views/inspector.tsx`).
-// Zero imports: no DOMPurify, no Markdown parser, no YAML parser.
+// Only imports pure `src/shared/supersedes.ts`: no DOMPurify, no Markdown parser, no YAML parser.
+
+import { supersedesKeyOf, unwrapBareWikiValue } from "../../src/shared/supersedes";
 
 export const PROPERTIES_WHOLE_MAX = 6;
 export const PROPERTIES_PREVIEW_COUNT = 5;
@@ -1161,10 +1163,11 @@ export interface SupersedesItem {
 }
 
 /**
- * Extracts `supersedes` property entries (single string or list of strings, never comma-split).
- * Returns `null` when not a `supersedes` entry or when no non-empty string value exists.
+ * Extracts `supersedes` property entries (single string, list of strings, or bare unquoted YAML
+ * `[[...]]` nested arrays, never comma-split). Returns `null` when not a `supersedes` entry or
+ * when no valid string or bare wiki-link value exists.
  */
-export function extractSupersedesItems(entry: PropertyEntry): SupersedesItem[] | null {
+export function extractSupersedesItems(entry: PropertyEntry, opts?: PropertyFormatOptions): SupersedesItem[] | null {
   if (entry.key !== "supersedes") return null;
   const val = entry.value;
   if (val.kind === "text") {
@@ -1186,6 +1189,48 @@ export function extractSupersedesItems(entry: PropertyEntry): SupersedesItem[] |
       return { text: item.text, raw: null, item };
     });
     return hasAny ? out : null;
+  }
+  if (val.kind === "nested" && Array.isArray(entry.rawSupersedes)) {
+    const bareWhole = unwrapBareWikiValue(entry.rawSupersedes);
+    if (bareWhole !== null && supersedesKeyOf(bareWhole) !== null) {
+      return [{ text: plainPropertyText(bareWhole), raw: bareWhole.trim() }];
+    }
+    let hasBareWiki = false;
+    let hasAny = false;
+    const out: SupersedesItem[] = [];
+    for (const rawEl of entry.rawSupersedes) {
+      if (typeof rawEl === "string") {
+        const item = classifyScalarItem(rawEl, undefined, opts);
+        if (item.kind === "text") {
+          const trimmed = rawEl.trim();
+          if (trimmed !== "") {
+            hasAny = true;
+            out.push({ text: item.text, raw: trimmed, item });
+            continue;
+          }
+        }
+        out.push({ text: item.text, raw: null, item });
+        continue;
+      }
+      if (Array.isArray(rawEl)) {
+        const bare = unwrapBareWikiValue(rawEl);
+        if (bare !== null && supersedesKeyOf(bare) !== null) {
+          hasBareWiki = true;
+          hasAny = true;
+          out.push({ text: plainPropertyText(bare), raw: bare.trim() });
+          continue;
+        }
+        out.push({ text: plainPropertyMultiline(formatParsedNested(rawEl)), raw: null });
+        continue;
+      }
+      if (rawEl !== null && typeof rawEl === "object") {
+        out.push({ text: plainPropertyMultiline(formatParsedNested(rawEl)), raw: null });
+        continue;
+      }
+      const item = classifyScalarItem(rawEl as number | boolean | null | undefined, undefined, opts);
+      out.push({ text: item.text, raw: null, item });
+    }
+    return hasBareWiki && hasAny ? out : null;
   }
   return null;
 }

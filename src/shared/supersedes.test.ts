@@ -115,6 +115,39 @@ describe("GR10 shared supersedes target normalizer", () => {
     expect(extractSupersedesTargets({ fields: { supersedes: "[[Old Plan]]" } })).toEqual([
       { key: "old plan", target: "Old Plan", isPath: false },
     ]);
+    // Bare unquoted YAML `[[...]]` parses as nested arrays (`[["X"]]` whole, `[[["X"]]]` list item).
+    expect(extractSupersedesTargets({ fields: { supersedes: [["Old plan"]] } })).toEqual([
+      { key: "old plan", target: "Old plan", isPath: false },
+    ]);
+    expect(extractSupersedesTargets({ fields: { supersedes: [["Target|Shown"]] } })).toEqual([
+      { key: "target", target: "Target", isPath: false },
+    ]);
+    expect(extractSupersedesTargets({ fields: { supersedes: [["Plan#Goals"]] } })).toEqual([
+      { key: "plan", target: "Plan", isPath: false },
+    ]);
+    expect(extractSupersedesTargets({ fields: { supersedes: [[["Old plan"]]] } })).toEqual([
+      { key: "old plan", target: "Old plan", isPath: false },
+    ]);
+    expect(extractSupersedesTargets({ fields: { supersedes: [[["Old plan"]], "Plain Note"] } })).toEqual([
+      { key: "old plan", target: "Old plan", isPath: false },
+      { key: "plain note", target: "Plain Note", isPath: false },
+    ]);
+    expect(
+      extractSupersedesTargets({
+        fields: {
+          supersedes: [
+            [["A", "b"]],
+            [[{"Plan": "one"}]],
+            [[["Deep"]]],
+            [["A"], ["B"]],
+          ],
+        },
+      }),
+    ).toEqual([]);
+    expect(extractSupersedesTargets({ fields: { supersedes: [["A", "b"]] } })).toEqual([]);
+    expect(extractSupersedesTargets({ fields: { supersedes: [[{"Plan": "one"}]] } })).toEqual([]);
+    expect(extractSupersedesTargets({ fields: { supersedes: [[[["Deep"]]]] } })).toEqual([]);
+    expect(extractSupersedesTargets({ fields: { supersedes: [["A"], ["B"]] } })).toEqual([]);
     expect(
       extractSupersedesTargets({
         fields: {

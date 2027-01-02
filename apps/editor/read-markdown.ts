@@ -444,10 +444,10 @@ export function mountReadMarkdown(
       });
 
       dd.append(summary, expandedWrap);
-    } else if ((supersedesItems = extractSupersedesItems(entry)) !== null && (val.kind === "text" || val.kind === "list")) {
+    } else if ((supersedesItems = extractSupersedesItems(entry)) !== null) {
       const list = doc.createElement("div");
       list.className = "md-prop-supersedes-list";
-      const cap = val.kind === "list" ? PROPERTY_LIST_CHIP_CAP : 1;
+      const cap = val.kind === "text" ? 1 : PROPERTY_LIST_CHIP_CAP;
       for (const sItem of supersedesItems.slice(0, cap)) {
         const key = sItem.raw !== null ? supersedesKeyOf(sItem.raw) : null;
         if (key !== null && sItem.raw !== null) {

@@ -2,9 +2,10 @@
 // Zero Bun/Node/DOM dependencies — imports only `fold` from `./fold`.
 //
 // Accepts plain note titles (e.g. `"First idea for heating"`), relative paths, and Obsidian-style
-// wholly wrapped wiki targets (e.g. `"[[First idea for heating]]"`, `"[[Target|Shown]]"`,
-// `"[[Target\\|Shown]]"`, `"[[Target#Section]]"`). Returns `{ key, target, isPath }` where
-// `key = fold(target)` matches `atom_edge.anchor_key`, or `null` when empty or invalid.
+// wholly wrapped wiki targets — quoted or bare unquoted YAML `[[...]]` (parsed as `[["..."]]`) —
+// such as `"[[First idea for heating]]"`, `"[[Target|Shown]]"`, `"[[Target\\|Shown]]"`, and
+// `"[[Target#Section]]"`. Returns `{ key, target, isPath }` where `key = fold(target)` matches
+// `atom_edge.anchor_key`, or `null` when empty or invalid.
 
 import { fold } from "./fold";
 
@@ -133,8 +134,29 @@ export function supersedesKeyOf(raw: unknown): string | null {
 }
 
 /**
+ * Converts one unquoted YAML `[[...]]` value (parsed by YAML as `[["..."]]`) back to its
+ * equivalent quoted `"[[...]]"` string, or returns a plain string unchanged. Returns `null` for
+ * any other value (including comma-split `[["A", "B"]]`, colon mappings `[[{"a": "b"}]]`, or
+ * deeper nesting).
+ */
+export function unwrapBareWikiValue(value: unknown): string | null {
+  if (typeof value === "string") return value;
+  if (
+    Array.isArray(value) &&
+    value.length === 1 &&
+    Array.isArray(value[0]) &&
+    value[0].length === 1 &&
+    typeof value[0][0] === "string"
+  ) {
+    return `[[${value[0][0]}]]`;
+  }
+  return null;
+}
+
+/**
  * GR10: extracts bounded, deduplicated `supersedes:` targets from an atom's parsed `doc`.
- * Accepts either a single string or an array of strings (skipping non-strings), capped at `32`.
+ * Accepts a single string, a bare unquoted YAML `[[...]]` value (`[["..."]]`), or an array of
+ * strings and/or bare `[[...]]` entries (skipping other values), capped at `32`.
  */
 export function extractSupersedesTargets(doc: unknown): ParsedSupersedesTarget[] {
   if (typeof doc !== "object" || doc === null || Array.isArray(doc)) return [];
@@ -143,7 +165,8 @@ export function extractSupersedesTargets(doc: unknown): ParsedSupersedesTarget[]
     return [];
   }
   const raw = (fields as Record<string, unknown>).supersedes;
-  const items: unknown[] = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
+  const whole = unwrapBareWikiValue(raw);
+  const items: unknown[] = whole !== null ? [whole] : Array.isArray(raw) ? raw : [];
   if (items.length === 0) return [];
 
   const out: ParsedSupersedesTarget[] = [];
@@ -151,7 +174,9 @@ export function extractSupersedesTargets(doc: unknown): ParsedSupersedesTarget[]
   const scanLimit = Math.min(items.length, SUPERSEDES_SCAN_MAX);
   for (let i = 0; i < scanLimit; i++) {
     if (out.length >= SUPERSEDES_MAX_PER_ATOM) break;
-    const parsed = parseSupersedesTarget(items[i]);
+    const candidate = unwrapBareWikiValue(items[i]);
+    if (candidate === null) continue;
+    const parsed = parseSupersedesTarget(candidate);
     if (parsed === null || seen.has(parsed.key)) continue;
     seen.add(parsed.key);
     out.push(parsed);

@@ -602,4 +602,77 @@ function buildStripTestScript(oldId: string): string {
       await p.close();
     }
   }, 60_000);
+
+  test("bare unquoted YAML supersedes creates bond, strip, Replaced by, and clean resolved/unresolved head display", async () => {
+    const createNote = async (name: string, text: string): Promise<Id> => {
+      const res = await apiReq("POST", "/api/v1/atoms", {
+        cookie: adaCookie,
+        guard: adaGuard,
+        body: { parent_id: folderId, doc: { name, type: "atom.file.markdown", text } },
+      });
+      expect(res.status).toBe(201);
+      return String(res.data.id);
+    };
+
+    const bareOldId = await createNote("Bare target plan.md", "# Bare target plan\n\nOriginal bare target.");
+    const bareNewAliasId = await createNote(
+      "Bare replacer alias.md",
+      `---\nsupersedes: [[Bare target plan|bare alias]]\n---\n\n# Bare replacer alias\n\nUses bare unquoted alias syntax.`,
+    );
+    const bareMixedId = await createNote(
+      "Bare replacer mixed.md",
+      `---\nsupersedes:\n  - [[Bare target plan]]\n  - [[Missing bare target]]\n  - Plain bare note\n---\n\n# Bare replacer mixed\n\nMixed bare list.`,
+    );
+
+    const linksRes = await apiReq("GET", `/api/v1/atoms/${bareNewAliasId}/links?kind=supersedes`, { cookie: adaCookie });
+    expect(linksRes.status).toBe(200);
+    expect((linksRes.data.links as Array<{ id: string }>).map(l => l.id)).toContain(bareOldId);
+
+    const mixedLinks = await apiReq("GET", `/api/v1/atoms/${bareMixedId}/links?kind=supersedes`, { cookie: adaCookie });
+    expect(mixedLinks.status).toBe(200);
+    expect((mixedLinks.data.links as Array<{ id: string }>).map(l => l.id)).toContain(bareOldId);
+
+    const p = await openChrome(chrome!, { finePointer: true });
+    try {
+      await signInAs(p, ADA.name, ADA.password);
+      await resize(p, { width: 1440, height: 900, mobile: false, deviceScaleFactor: 1 }, "true");
+
+      // Superseded target shows Read-mode strip + Replaced by from bare unquoted notes.
+      await p.go(`${origin}/atoms/${bareOldId}`);
+      await waitFrame(p, `document.querySelector('article.md-preview') !== null`);
+      expect(await p.until(`document.querySelector('.draft-bar') !== null`, 6_000)).toBe(true);
+      await openInfoIfClosed(p);
+      expect(await p.until(`document.querySelector('[aria-labelledby="inspector-replaced-by-${bareOldId}"]') !== null`, 6_000)).toBe(true);
+      const replacedText = await p.evaluate<string>(`document.querySelector('[aria-labelledby="inspector-replaced-by-${bareOldId}"]')?.textContent ?? ""`);
+      expect(replacedText).toContain("Bare replacer alias.md");
+      expect(replacedText).toContain("Bare replacer mixed.md");
+
+      // Bare alias renders as resolved button with alias text in both Info and reader head.
+      await p.go(`${origin}/atoms/${bareNewAliasId}`);
+      await waitFrame(p, `document.querySelector('button.md-prop-note-link[data-supersedes-key="bare target plan"]') !== null`);
+      await openInfoIfClosed(p);
+      expect(await p.until(`document.querySelectorAll('button.note-link').length === 1`, 3_000)).toBe(true);
+      expect(await p.evaluate<string>(`document.querySelector('button.note-link')?.textContent?.trim() ?? ""`)).toBe("bare alias");
+      expect(await frameEval<string>(p, `document.querySelector('button.md-prop-note-link')?.textContent?.trim() ?? ""`)).toBe("bare alias");
+
+      // Mixed bare list shows resolved link, unresolved `[[Missing bare target]]` (never `[["..."]]`), and `Plain bare note`.
+      await p.go(`${origin}/atoms/${bareMixedId}`);
+      await waitFrame(p, `document.querySelector('button.md-prop-note-link[data-supersedes-key="bare target plan"]') !== null`);
+      await openInfoIfClosed(p);
+      expect(await p.until(`document.querySelectorAll('button.note-link').length === 1`, 3_000)).toBe(true);
+      expect(await frameEval<number>(p, `document.querySelectorAll('button.md-prop-note-link').length`)).toBe(1);
+      const infoSupText = await p.evaluate<string>(`document.querySelector('.prop-supersedes-list')?.textContent ?? ""`);
+      expect(infoSupText).toContain("Bare target plan");
+      expect(infoSupText).toContain("[[Missing bare target]]");
+      expect(infoSupText).toContain("Plain bare note");
+      expect(infoSupText).not.toContain('[["Missing bare target"]]');
+      const headSupText = await frameEval<string>(p, `document.querySelector('.md-prop-supersedes-list')?.textContent ?? ""`);
+      expect(headSupText).toContain("Bare target plan");
+      expect(headSupText).toContain("[[Missing bare target]]");
+      expect(headSupText).toContain("Plain bare note");
+      expect(headSupText).not.toContain('[["Missing bare target"]]');
+    } finally {
+      await p.close();
+    }
+  }, 60_000);
 });

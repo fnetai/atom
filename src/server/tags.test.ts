@@ -486,6 +486,37 @@ describe("GR8 (Format 20): visible-only tags, Related rarest shared tag, and MCP
     }
   }, 60_000);
 
+  test("tag hitting tagRelatedPerTagMax (100) visible notes is common and makes no Related bond", async () => {
+    const rig = await openRig(newSqlite());
+    try {
+      const folder = (await rig.ask("POST", "/api/v1/atoms", { session: rig.admin, body: { parent_id: null, doc: { name: "CommonCap", type: "atom.folder" } } })).body as Atom;
+      await rig.grantUser(folder.id, rig.aliceId, rig.editorRole);
+      const ids: Id[] = [];
+      for (let i = 0; i < 150; i++) {
+        const note = await rig.makeNote(rig.alice, folder.id, `n${String(i).padStart(3, "0")}.md`, i < 120 ? ["common-cap"] : []);
+        ids.push(note.id);
+      }
+      const tagRes = await rig.ask("GET", "/api/v1/tags/notes?tag=common-cap&limit=5", { session: rig.alice });
+      expect(tagRes.status).toBe(200);
+      expect(tagRes.body.common).toBe(true);
+
+      const relRes = await rig.ask("GET", `/api/v1/atoms/${ids[0]!}/related?beyond=true`, { session: rig.alice });
+      expect(relRes.status).toBe(200);
+      const shareTagHits = (relRes.body.related as Array<{ why: string }>).filter(r => r.why === "shares tag");
+      expect(shareTagHits).toEqual([]);
+
+      // Raw-scan truncation below tagRelatedPerTagMax (100) keeps its existing behaviour (still makes bonds).
+      await withLinkBounds({ tagRelatedRawMax: 5 }, async () => {
+        const rawTruncRel = await rig.ask("GET", `/api/v1/atoms/${ids[0]!}/related?beyond=true`, { session: rig.alice });
+        expect(rawTruncRel.status).toBe(200);
+        const rawHits = (rawTruncRel.body.related as Array<{ why: string }>).filter(r => r.why === "shares tag");
+        expect(rawHits.length).toBeGreaterThan(0);
+      });
+    } finally {
+      await rig.close();
+    }
+  }, 60_000);
+
   pgTest("PostgreSQL parity: zero-oracle counts/spellings, neutrality, rarest tag, and folder_tags", async () => {
     await withFreshPg(async url => {
       const rig = await openRig(url);

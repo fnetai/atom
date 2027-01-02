@@ -1,6 +1,7 @@
 // GR8: shared bounded visible markdown-note counter and neutrality predicate used by both
-// `Related` (`rankSharedTags`) and `GET /api/v1/tags/notes` (`common: boolean`) so the quiet line
-// and ranking behaviour can never disagree.
+// `Related` (`rankSharedTags`) and `GET /api/v1/tags/notes` (`common: boolean`).
+// `common` checks `> 50%` up to `visibleMax` (1,000); `Related` also drops any tag that reaches
+// `tagRelatedPerTagMax` (100) visible notes unconditionally, even when it is `<= 50%`.
 
 import type { Id } from "../../../contract/model";
 import type { KernelReader } from "../../kernel/kernel";
