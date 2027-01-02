@@ -1,7 +1,8 @@
 // SM3, SM9, SM11: known embedding model table (prefixes, dimensions, and calibrated `sure`
 // thresholds). Only models measured on our own blind evaluation carry `calibrated: true`;
 // unknown or unmeasured models stay `calibrated: false` so callers cap `sure` at `middling`.
-// Non-OSI / non-commercial models (e.g. `gemma`, `cc-by-nc-4.0`) are never listed or bundled.
+// Non-OSI / non-commercial models (e.g. `cc-by-nc-4.0`) are never listed or bundled;
+// unmeasured OSI models (such as Apache-2.0 EmbeddingGemma 2) stay unlisted until threshold-calibrated.
 
 export type SureLevel = "high" | "middling" | "low";
 

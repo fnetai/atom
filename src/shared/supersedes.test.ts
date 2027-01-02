@@ -115,6 +115,100 @@ describe("GR10 shared supersedes target normalizer", () => {
     expect(extractSupersedesTargets({ fields: { supersedes: "[[Old Plan]]" } })).toEqual([
       { key: "old plan", target: "Old Plan", isPath: false },
     ]);
+    // Bare unquoted YAML `[[...]]` parses as nested arrays (`[["X"]]` whole, `[[["X"]]]` list item).
+    expect(extractSupersedesTargets({ fields: { supersedes: [["Old plan"]] } })).toEqual([
+      { key: "old plan", target: "Old plan", isPath: false },
+    ]);
+    expect(extractSupersedesTargets({ fields: { supersedes: [["Target|Shown"]] } })).toEqual([
+      { key: "target", target: "Target", isPath: false },
+    ]);
+    expect(extractSupersedesTargets({ fields: { supersedes: [["Plan#Goals"]] } })).toEqual([
+      { key: "plan", target: "Plan", isPath: false },
+    ]);
+    expect(extractSupersedesTargets({ fields: { supersedes: [[["Old plan"]]] } })).toEqual([
+      { key: "old plan", target: "Old plan", isPath: false },
+    ]);
+    expect(extractSupersedesTargets({ fields: { supersedes: [[["Old plan"]], "Plain Note"] } })).toEqual([
+      { key: "old plan", target: "Old plan", isPath: false },
+      { key: "plain note", target: "Plain Note", isPath: false },
+    ]);
+    expect(
+      extractSupersedesTargets({
+        fields: {
+          supersedes: [
+            [["A", "b"]],
+            [[{"Plan": "one"}]],
+            [[["Deep"]]],
+            [["A"], ["B"]],
+          ],
+        },
+      }),
+    ).toEqual([]);
+    expect(extractSupersedesTargets({ fields: { supersedes: [["A", "b"]] } })).toEqual([]);
+    expect(extractSupersedesTargets({ fields: { supersedes: [[{"Plan": "one"}]] } })).toEqual([]);
+    expect(extractSupersedesTargets({ fields: { supersedes: [[[["Deep"]]]] } })).toEqual([]);
+    expect(extractSupersedesTargets({ fields: { supersedes: [["A"], ["B"]] } })).toEqual([]);
+
+    // Bare safe integer YAML wiki-links: accepted when the frontmatter head holds the number written the same way.
+    expect(extractSupersedesTargets({ text: "---\nsupersedes: [[2026]]\n---\n", fields: { supersedes: [[2026]] } })).toEqual([
+      { key: "2026", target: "2026", isPath: false },
+    ]);
+    expect(extractSupersedesTargets({ text: "---\nsupersedes: [[0]]\n---\n", fields: { supersedes: [[0]] } })).toEqual([
+      { key: "0", target: "0", isPath: false },
+    ]);
+    expect(extractSupersedesTargets({ text: "---\nsupersedes: [[-42]]\n---\n", fields: { supersedes: [[-42]] } })).toEqual([
+      { key: "-42", target: "-42", isPath: false },
+    ]);
+    expect(extractSupersedesTargets({ text: "---\nsupersedes: [[2026]] # year\n---\n", fields: { supersedes: [[2026]] } })).toEqual([
+      { key: "2026", target: "2026", isPath: false },
+    ]);
+    expect(
+      extractSupersedesTargets({
+        text: "---\nsupersedes:\n  - [[2026]]\n---\n",
+        fields: { supersedes: [[[2026]]] },
+      }),
+    ).toEqual([{ key: "2026", target: "2026", isPath: false }]);
+    expect(
+      extractSupersedesTargets({
+        text: "---\nsupersedes:\n  - [[2026]]\n  - [[Old plan]]\n  - Plain Note\n---\n",
+        fields: { supersedes: [[[2026]], [["Old plan"]], "Plain Note"] },
+      }),
+    ).toEqual([
+      { key: "2026", target: "2026", isPath: false },
+      { key: "old plan", target: "Old plan", isPath: false },
+      { key: "plain note", target: "Plain Note", isPath: false },
+    ]);
+    // Ambiguous spellings, decimals, unsafe integers, booleans, null, and missing text stay ignored.
+    for (const bad of [
+      { text: "---\nsupersedes: [[007]]\n---\n", fields: { supersedes: [[7]] } },
+      { text: "---\nsupersedes: [[ 2026 ]]\n---\n", fields: { supersedes: [[2026]] } },
+      { text: "---\nsupersedes: [[0x10]]\n---\n", fields: { supersedes: [[16]] } },
+      { text: "---\nsupersedes: [[0o10]]\n---\n", fields: { supersedes: [[8]] } },
+      { text: "---\nsupersedes: [[+2026]]\n---\n", fields: { supersedes: [[2026]] } },
+      { text: "---\nsupersedes: [[-0]]\n---\n", fields: { supersedes: [[0]] } },
+      { text: "---\nsupersedes: [[1e3]]\n---\n", fields: { supersedes: [[1000]] } },
+      { text: "---\nsupersedes: [[2026.0]]\n---\n", fields: { supersedes: [[2026]] } },
+      { text: "---\nsupersedes: [[2026.5]]\n---\n", fields: { supersedes: [[2026.5]] } },
+      { text: "---\nsupersedes: [[9007199254740992]]\n---\n", fields: { supersedes: [[9007199254740992]] } },
+      { text: "---\nsupersedes: [[true]]\n---\n", fields: { supersedes: [[true]] } },
+      { text: "---\nsupersedes: [[false]]\n---\n", fields: { supersedes: [[false]] } },
+      { text: "---\nsupersedes: [[null]]\n---\n", fields: { supersedes: [[null]] } },
+      { fields: { supersedes: [[2026]] } },
+    ]) {
+      expect(extractSupersedesTargets(bad)).toEqual([]);
+    }
+    // Quoted strings always work regardless of numeric/boolean/null contents.
+    expect(
+      extractSupersedesTargets({
+        fields: { supersedes: ["[[007]]", "[[0x10]]", "[[2026.5]]", "[[true]]", "[[null]]"] },
+      }),
+    ).toEqual([
+      { key: "007", target: "007", isPath: false },
+      { key: "0x10", target: "0x10", isPath: false },
+      { key: "2026.5", target: "2026.5", isPath: false },
+      { key: "true", target: "true", isPath: false },
+      { key: "null", target: "null", isPath: false },
+    ]);
     expect(
       extractSupersedesTargets({
         fields: {

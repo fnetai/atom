@@ -2,9 +2,10 @@
 // Zero Bun/Node/DOM dependencies — imports only `fold` from `./fold`.
 //
 // Accepts plain note titles (e.g. `"First idea for heating"`), relative paths, and Obsidian-style
-// wholly wrapped wiki targets (e.g. `"[[First idea for heating]]"`, `"[[Target|Shown]]"`,
-// `"[[Target\\|Shown]]"`, `"[[Target#Section]]"`). Returns `{ key, target, isPath }` where
-// `key = fold(target)` matches `atom_edge.anchor_key`, or `null` when empty or invalid.
+// wholly wrapped wiki targets — quoted or bare unquoted YAML `[[...]]` (parsed as `[["..."]]`) —
+// such as `"[[First idea for heating]]"`, `"[[Target|Shown]]"`, `"[[Target\\|Shown]]"`, and
+// `"[[Target#Section]]"`. Returns `{ key, target, isPath }` where `key = fold(target)` matches
+// `atom_edge.anchor_key`, or `null` when empty or invalid.
 
 import { fold } from "./fold";
 
@@ -133,17 +134,72 @@ export function supersedesKeyOf(raw: unknown): string | null {
 }
 
 /**
+ * Returns the text between the opening `---` line and the first closing `---` or `...` line
+ * (matching `parseMarkdownFrontmatter` boundaries), or `null` when absent.
+ */
+function frontmatterHead(rawText: string | null | undefined): string | null {
+  if (typeof rawText !== "string") return null;
+  const src = rawText.startsWith("\uFEFF") ? rawText.slice(1) : rawText;
+  let openLen = 0;
+  if (src.startsWith("---\n")) openLen = 4;
+  else if (src.startsWith("---\r\n")) openLen = 5;
+  else return null;
+
+  let pos = openLen;
+  while (pos <= src.length) {
+    const nl = src.indexOf("\n", pos);
+    const lineEnd = nl === -1 ? src.length : nl;
+    const rawLine = lineEnd > pos && src[lineEnd - 1] === "\r" ? src.slice(pos, lineEnd - 1) : src.slice(pos, lineEnd);
+    if (rawLine === "---" || rawLine === "...") {
+      return src.slice(openLen, pos);
+    }
+    if (nl === -1) break;
+    pos = nl + 1;
+  }
+  return null;
+}
+
+/**
+ * Converts one unquoted YAML `[[...]]` value (parsed by YAML as `[["..."]]` or `[[2026]]`) back
+ * to its equivalent quoted `"[[...]]"` string, or returns a plain string unchanged.
+ * Bare numbers count only when `Number.isSafeInteger(inner)` (excluding `-0`) and the note's
+ * frontmatter `head` holds `[[${inner}]]` written the same way.
+ */
+export function unwrapBareWikiValue(value: unknown, head?: string | null): string | null {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value) && value.length === 1 && Array.isArray(value[0]) && value[0].length === 1) {
+    const inner = value[0][0];
+    if (typeof inner === "string") return `[[${inner}]]`;
+    if (
+      typeof inner === "number" &&
+      Number.isSafeInteger(inner) &&
+      !Object.is(inner, -0) &&
+      typeof head === "string" &&
+      head.includes(`[[${inner}]]`)
+    ) {
+      return `[[${inner}]]`;
+    }
+  }
+  return null;
+}
+
+/**
  * GR10: extracts bounded, deduplicated `supersedes:` targets from an atom's parsed `doc`.
- * Accepts either a single string or an array of strings (skipping non-strings), capped at `32`.
+ * Accepts a single string, a bare unquoted YAML `[[...]]` value (`[["..."]]`, or safe integer
+ * `[[2026]]` when the frontmatter head holds the number written the same way), or an array of
+ * those entries, capped at `32`.
  */
 export function extractSupersedesTargets(doc: unknown): ParsedSupersedesTarget[] {
   if (typeof doc !== "object" || doc === null || Array.isArray(doc)) return [];
-  const fields = (doc as Record<string, unknown>).fields;
+  const docRec = doc as Record<string, unknown>;
+  const fields = docRec.fields;
   if (typeof fields !== "object" || fields === null || Array.isArray(fields) || !Object.hasOwn(fields, "supersedes")) {
     return [];
   }
   const raw = (fields as Record<string, unknown>).supersedes;
-  const items: unknown[] = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
+  const head = frontmatterHead(typeof docRec.text === "string" ? docRec.text : null);
+  const whole = unwrapBareWikiValue(raw, head);
+  const items: unknown[] = whole !== null ? [whole] : Array.isArray(raw) ? raw : [];
   if (items.length === 0) return [];
 
   const out: ParsedSupersedesTarget[] = [];
@@ -151,7 +207,9 @@ export function extractSupersedesTargets(doc: unknown): ParsedSupersedesTarget[]
   const scanLimit = Math.min(items.length, SUPERSEDES_SCAN_MAX);
   for (let i = 0; i < scanLimit; i++) {
     if (out.length >= SUPERSEDES_MAX_PER_ATOM) break;
-    const parsed = parseSupersedesTarget(items[i]);
+    const candidate = unwrapBareWikiValue(items[i], head);
+    if (candidate === null) continue;
+    const parsed = parseSupersedesTarget(candidate);
     if (parsed === null || seen.has(parsed.key)) continue;
     seen.add(parsed.key);
     out.push(parsed);

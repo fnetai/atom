@@ -335,6 +335,7 @@ async function rankSharedTags(
     targetDisplay: string;
     count: number;
     truncated: boolean;
+    hitVisibleCap: boolean;
     spellings: Map<string, number>;
     others: Map<Id, PlaceMeta>;
   }
@@ -353,15 +354,17 @@ async function rankSharedTags(
     const seenBest = new Map<Id, { display: string; rank: number; counted: boolean }>();
     let rawChecked = 0;
     let truncated = false;
+    let hitVisibleCap = false;
     let afterAtomId = "";
     let afterSource = "";
 
     for (;;) {
-      if (
-        others.size + 1 >= linkBounds.tagRelatedPerTagMax ||
-        rawChecked >= linkBounds.tagRelatedRawMax ||
-        ctx.closedSeen.size >= ctx.closedBudget
-      ) {
+      if (others.size + 1 >= linkBounds.tagRelatedPerTagMax) {
+        truncated = true;
+        hitVisibleCap = true;
+        break;
+      }
+      if (rawChecked >= linkBounds.tagRelatedRawMax || ctx.closedSeen.size >= ctx.closedBudget) {
         truncated = true;
         break;
       }
@@ -407,6 +410,7 @@ async function rankSharedTags(
           if (meta === undefined) continue;
           if (others.size + 1 >= linkBounds.tagRelatedPerTagMax) {
             truncated = true;
+            hitVisibleCap = true;
             break;
           }
           const display = bestByAtom.get(id)!.display;
@@ -423,18 +427,28 @@ async function rankSharedTags(
       }
 
       if (page.length < want) break;
-      if (rawChecked >= linkBounds.tagRelatedRawMax || others.size + 1 >= linkBounds.tagRelatedPerTagMax) {
+      if (others.size + 1 >= linkBounds.tagRelatedPerTagMax) {
+        truncated = true;
+        hitVisibleCap = true;
+        break;
+      }
+      if (rawChecked >= linkBounds.tagRelatedRawMax) {
         truncated = true;
         break;
       }
     }
 
+    if (others.size + 1 >= linkBounds.tagRelatedPerTagMax) {
+      hitVisibleCap = true;
+      truncated = true;
+    }
     if (truncated) hitBound = true;
     tagInfos.push({
       tagKey,
       targetDisplay,
       count: others.size + 1,
       truncated,
+      hitVisibleCap,
       spellings,
       others,
     });
@@ -443,7 +457,7 @@ async function rankSharedTags(
   // Compute bounded visible markdown-note count up to `2 * maxTagCount` to detect neutral (> 50%) tags.
   let maxTagCount = 0;
   for (const info of tagInfos) {
-    if (!info.truncated && info.count >= 2 && info.count > maxTagCount) {
+    if (!info.truncated && !info.hitVisibleCap && info.count >= 2 && info.count > maxTagCount) {
       maxTagCount = info.count;
     }
   }
@@ -457,9 +471,11 @@ async function rankSharedTags(
   }
 
   // Pick rarest non-neutral shared tag per visible candidate not already in hop1 or hop2.
+  // A tag that reached `tagRelatedPerTagMax` (100) visible notes makes no bond and sets `truncated`;
+  // raw-scan and closed-budget truncation keep their existing behaviour.
   const bestByCand = new Map<Id, { meta: PlaceMeta; count: number; tagKey: string; display: string }>();
   for (const info of tagInfos) {
-    if (info.count < 2) continue;
+    if (info.count < 2 || info.hitVisibleCap) continue;
     const isNeutral = isCommonTagCount(info.count, info.truncated, visibleNotesTotal, countTruncated);
     if (isNeutral) continue;
     const winningDisplay = pickWinningTagDisplay(info.spellings, info.targetDisplay);

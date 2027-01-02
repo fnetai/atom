@@ -1,0 +1,2 @@
+- `supersedes: [[Note]]` now works without quotation marks too, in note bonds, Info and the built-in Markdown reader. A name with a comma or a colon, or a number such as `007`, still needs them.
+- Tags on 100 or more notes you can see no longer join notes automatically in Related.
