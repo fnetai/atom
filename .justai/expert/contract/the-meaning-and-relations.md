@@ -14,8 +14,9 @@ summary: |
   `link_wake`, `atom_tag`, outgoing links, backlinks, related atoms, tags), and the `query` tool
   (rules SM1 to SM17 and GR1 to GR10 — **built**: Format 18 write-time edges, `ST8` link
   lines, background key-based waking, resumable sweep, daily round, outgoing `links`, `backlinks`,
-  and `related` endpoints + MCP `atom_backlinks`/`atom_related`, Info sections (`"Links to"`,
-  `"Linked from"`, `"Related"`), pressable note links in the reader (`Create “<Name>”?`
+  and `related` endpoints + MCP `atom_backlinks`/`atom_related`, Info sections (`"Replaced by"`,
+  `"Takes the place of"`, `"Links to"`, `"Linked from"`, `"Related"`), Read-mode newer-note strip,
+  pressable note links and `supersedes` head links in Info and the reader (`Create “<Name>”?`
   confirmation sheet and quiet non-shifting bottom status), Format 19 vector
   storage/`VectorIndex`/`vec-scan`/`embedder`/`passages`, background `VecFiller`/`VecSync`, server
   `VecRuntime`, `POST /api/v1/query`, MCP `query`, **Settings › Search by meaning** (with
@@ -158,16 +159,31 @@ Nothing in Atom requires an embedding model:
   - Meaning brings nothing, fails, or times out after that message: `Nothing matches “<q>”.`
   - Word results already on screen: no waiting sign.
   - `unavailable`: no rows and no notice. `catching_up`: rows that are ready are shown, without a notice.
-- **Links in Info (no new screen; built):** sections **"Links to"**, **"Linked from"**, and
-  **"Related"** sit below **"More"** so controls above stay still when answers arrive. Five rows
-  shown, then **"Show all"** / **"Show fewer"**; empty sections omitted; no totals. `"Related"`
-  uses `?beyond=true` (omitting atoms already shown in `"Links to"` or `"Linked from"`, and atoms
-  that are only in the same folder; a shared rare tag reads `Both tagged “<tag>”`). Live updates refresh when the opened atom changes or on a live
-  reset; a link added or removed from another note appears on the next opening of Info.
-- **Note links in the reader (`d7`; built):** `[[Name]]`, `[[Name|Display]]`, `![[Name]]`, and
-  `[[Plan#Goals]]` (resolving by `Plan` while displaying `Plan#Goals`) render as real native
-  buttons in reading order inside the built-in Markdown reader (skipping `code`, `pre`, `a`, and
-  the 501st unique key). The sandboxed frame requests links only when a note holds at least one
+- **Links in Info (no new screen; built):** sections **"Replaced by"**, **"Takes the place of"**,
+  **"Links to"**, **"Linked from"**, and **"Related"** sit below **"More"** so controls above stay
+  still when answers arrive. Five rows shown, then **"Show all"** / **"Show fewer"**; empty
+  sections omitted; no totals. **"Replaced by"** fetches `backlinks?kind=supersedes` on its own
+  (because merged `backlinks` keeps one row per note by strongest kind), and IDs in **"Replaced
+  by"** are omitted from **"Linked from"**. **"Takes the place of"** shows the target's parent
+  folder name from `names` on the second line, and its IDs are omitted from **"Links to"**.
+  Quoted-title matches read `Mentioned by title` in **"Links to"** and
+  `Mentioned by title · <time>` in **"Linked from"** (explicit links win over quotes). `"Related"`
+  uses `?beyond=true` (omitting step-1 atoms and sibling-only entries; a shared rare tag reads
+  `Both tagged “<tag>”`). Live updates refresh when the opened atom changes or on a live reset; a
+  link added or removed from another note appears on the next opening of Info.
+- **Newer-note strip & Search detail (built):** when a visible non-mutual newer note replaces the
+  opened note in Read mode, a quiet strip above it reads `A newer note takes its place: ` **Title**
+  with **Open** (trailing `.md` omitted; non-shifting while loading, keeping scroll position steady
+  when appearing after scroll, silent on failure). Word hits, `"Close in meaning"`, and
+  `Tagged “…”` in Search replace the note kind with `A newer note takes its place` for superseded
+  notes.
+- **Note links and `supersedes` head links in Info & the reader (`d7`; built):** `[[Name]]`,
+  `[[Name|Display]]`, `![[Name]]`, and `[[Plan#Goals]]` (resolving by `Plan` while displaying
+  `Plan#Goals`) render as real native buttons in reading order inside the built-in Markdown reader
+  (skipping `code`, `pre`, `a`, and the 501st unique key). Resolved `supersedes` entries (including
+  wrapped `[[Note]]` and `[[Note|alias]]`) appear as plain stacked underlined links in both Info and
+  the reader — showing the alias or target when resolved, and staying plain text as written when
+  unresolved or inaccessible. The sandboxed frame requests links only when a note holds at least one
   wiki-link and receives only `{ resolved, complete }`. Resolved links share the solid blue style
   of Markdown links (`"<display>, opens note"`); unresolved links (missing and closed identically,
   `"<display>, no note you can open"`) turn muted dashed only when `complete` is `true`. Pressing
