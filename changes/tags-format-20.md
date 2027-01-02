@@ -1,1 +1,0 @@
-- Store format 20 adds frontmatter tag indexing (`atom_tag`), single-target partial unique indexes for `quote` and `supersedes` edges, visible-only `GET /api/v1/tags` and `GET /api/v1/tags/notes` endpoints, rarest shared tag suggestions in `Related`, and visible-only `folder_tags` in MCP `tree`.
