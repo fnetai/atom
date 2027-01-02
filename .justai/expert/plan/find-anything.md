@@ -29,7 +29,7 @@ queries:
   - "How will avioos find anything by tree, words, meaning, and relations?"
   - "Why does Atom keep vectors and graph edges in one store without Qdrant?"
   - "How fast is exact Int8 scan with a zero-dependency Rust bun:ffi library?"
-  - "How does the planned query tool work with and without an embedding model?"
+  - "How does the query tool work with and without an embedding model?"
   - "What did we take from Qdrant's source code?"
   - "How do atom_vec, vec_state, vec_queue, atom_edge, and atom_link_pending work on SQLite and PostgreSQL?"
   - "Why must atom_vec use a normal ROWID table in SQLite?"
@@ -64,8 +64,14 @@ queries:
 > `VecSync` (`e5`), and server `VecRuntime` (`e6`: lazy native scanner, outage backoff,
 > `needs_consent` fail-closed `/api/show` guard, and question path), `POST /api/v1/query`, and MCP
 > `query` (step `f`), the Inspector Info sections (`d6`), and pressable note links in the reader
-> (`d7`), **Settings › Search by meaning**, and the `⌘K` "Close in meaning" box (step `g`) are built
-> (see `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM17` and `GR1`–`GR10`).
+> (`d7`), **Settings › Search by meaning**, and the `⌘K` "Close in meaning" box (step `g`) are built, and Format **20** adds derived
+> `atom_tag`, partial unique indexes `atom_edge_ix_quote_one` and `atom_edge_ix_supersedes_one`,
+> `#` tag search, pressable tag chips, `common` on `/tags/notes`, `GR9` quoted titles, `GR10`
+> `supersedes:` bonds, `SM16` ranking/signs, `SM17` public offline exam, `names` on `/links`, and
+> the bonds screens (`Replaced by` / `Takes the place of` in Info, Read-mode newer-note strip,
+> pressable `supersedes` head links, and Search detail `A newer note takes its place`,
+> `src/server/shell-bonds.test.ts`; see `../contract/the-meaning-and-relations.md`, rules
+> `SM1`–`SM17` and `GR1`–`GR10`).
 > Priority: **English first**, keeping existing `SC9` Turkish `I/ı/İ/i` folding and pluggable
 > embedder/model seams intact so other languages can follow without rework.
 
@@ -109,10 +115,12 @@ library and its cross-target build/signing are proven.
 ### 2.1 Lessons from an earlier trial (general rules)
 
 1. **Questions at the head of each document** (`queries:` in Markdown frontmatter) mattered more
-   than the choice of embedding model. Each question is stored as its own `kind = 'question'`
-   vector row that raises the atom's rank, points to the atom's best live passage, and is never
-   returned as a passage (and is cut out of words passages). *(Door left open: later an agent or
-   flow can propose `queries:` lines automatically when saving or updating notes.)*
+   than the choice of embedding model. The **first 24** unique entries are stored as their own
+   `kind = 'question'` vector rows (`SM15`) that raise the atom's rank, point to the atom's best live
+   passage, and are never returned as a passage; the **words arm** reads up to **256** unique entries
+   (capped at **32 KiB** UTF-8, `bm25_low_only`, also never returned as passage text). *(Door left
+   open: later an agent or flow can propose `queries:` lines automatically when saving or updating
+   notes.)*
 2. **Scores must reach the caller**, or nearest neighbours look like confident answers. We map
    calibrated per-model scores to three `sure` steps (`high`, `middling`, `low`) and lead with a
    plain warning when the best hit is `low`. Unmeasured models self-calibrate from 24 public pairs at turn-on; when uncalibrated or unseparated, every meaning-only hit is `low` (`SM3`, exact name match stays lexical `high`).
@@ -251,19 +259,23 @@ All tables below are excluded from `ST8` exports/imports except `links: [{ from,
 Mirrored identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `bytea` for `vec`,
 `double precision` for `weight`).
 
-### 4.1 Format 17 (step d — links and relations)
+### 4.1 Format 17 / 18 / 20 (steps d, GR8–GR10 — links, tags, quotes, and supersedes)
 
 - **`atom_edge`:** PK **`(from_id, kind, anchor_key, to_id)`**, index
     **`atom_edge_ix_to (to_id, kind, from_id, anchor_key)`** (`link` = `[[Name]]`,
-    `[[Name|Display]]`, Markdown links; `ref` = `ref: true` paths; `trigger` = trigger target/type;
-    `parent` read straight from `atom.parent_id`).
+    `[[Name|Display]]`, Markdown links; `quote` = single-line quoted note titles, max `64`/note, no
+    pending rows, `GR9`; `supersedes` = frontmatter `supersedes:` targets, max `32`/note scanning
+    `256`, pending + wake, `GR10`; `ref` = `ref: true` paths; `trigger` = trigger target/type;
+    `parent` read straight from `atom.parent_id`). Format **20** adds `atom_tag`,
+    `atom_edge_ix_quote_one`, and `atom_edge_ix_supersedes_one`.
 - **`atom_link_pending`:** `(from_id, key)` PK, index `(key, from_id)`.
 - **`link_wake`:** `(key, atom_id, by, by_via, by_token, after_from_id)` durable key-based wake queue using `"/running"` / `"/again"` sentinels in `atom_id` (`by`, `by_via`, `by_token` are unused; wakes resolve strictly under `atom.text_by`/`atom.text_via`, `GR1`/`GR2`).
-- **Format 17 `atom.text_by`:** nullable column updated only when `doc` text changes (never on
-  moves); the initial sweep takes `updated_by` as the nearest known for existing notes.
-- **Bin anchors:** keeps **both outgoing and incoming anchors** `(bin_id, from_id, key, to_id)` and
-  `text_by` so restoring puts `text_by` back (keeping waiting links' rights) and restores links
-  whose pending row still waits (`GR2`).
+- **Format 17 `atom.text_by` / `atom.text_via`:** nullable columns updated only when `doc` text changes (never on
+  moves) and re-attributed to the retyper when a non-Markdown atom is retyped into Markdown (`GR10`); the initial sweep takes `updated_by` / `updated_via` as the nearest known for existing notes.
+- **Bin anchors:** keeps **both outgoing and incoming `'link'` anchors** `(bin_id, from_id, key, to_id)` and
+  `text_by` / `text_via` so restoring puts both back (keeping waiting links' rights), restores links
+  whose pending row still waits, and re-enqueues restored Markdown notes' `supersedes:` keys into
+  `atom_link_pending` + `link_wake` (`GR2`, `GR10`).
 - **Copy:** a copied note keeps its links' targets (or the copied target when copied together); the
   copy's `text_by` is the copier, and a target they may not `atom.get` is answered as unresolved
   (`GR2`).
@@ -272,8 +284,8 @@ Mirrored identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `byte
 - **Existing notes:** Format 17 creates empty tables; resumable `SR5`-style sweep (`50` atoms,
     `256 KiB` of docs, and `2,000` resolved links per tx, parser fingerprint in `store`, using who
     last wrote the note's text) fills them.
-- **Delete / kept-out:** outgoing edges deleted first, then incoming `'link'` rows demoted to
-    `atom_link_pending` in-tx (measured on SQLite: `141 ms` for 100k incoming, `602 ms` for a 100k
+- **Delete / kept-out:** outgoing edges deleted first, then incoming `'link'` and `'supersedes'` rows demoted to
+    `atom_link_pending` in-tx (`'quote'` rows are dropped without pending; measured on SQLite: `141 ms` for 100k incoming, `602 ms` for a 100k
     subtree).
 - **Waking & ambiguity:** look up note's parent and writer's dir directly first; only writer-
     visible atoms count toward `64` candidates (after `<= 2,000` closed answers). A write
@@ -359,7 +371,7 @@ Small PRs, rules first, each reviewed and preflighted before merge:
 | Step | Scope | Note |
 | --- | --- | --- |
 | **a** | Pure code-move split of search code out of `src/kernel/kernel.ts` and `src/kernel/postgres.ts` into `src/kernel/search/` (`sqlite*.ts` / `postgres*.ts`), zero behaviour change | Implemented in `src/kernel/search/` (5 SQLite + 5 PostgreSQL modules) |
-| **b** | Design & rules: this updated `plan/find-anything.md`, new `contract/the-meaning-and-relations.md` (originally designed, not built), and aligned cross-references in sibling docs | Docs only; reviewed by roles before code |
+| **b** | Design & rules: this updated `plan/find-anything.md`, new `contract/the-meaning-and-relations.md`, and aligned cross-references in sibling docs | **Built** (docs reviewed by roles before code) |
 | **c** | `#![no_std]` zero-dependency Rust native scan library (`bun:ffi`, arm64 + x86_64 AVX2 runtime dispatch + scalar fallback), Linux/musl proof, CI builds, macOS signed sibling, TS parity tests | Implemented (packaged and signed, `DI6`/`DI12`/`DI15`) |
 | **d1** | Pure link parser (`src/kernel/links.ts`, path-link rules) + remove `doc.links[].target_id` rewriting in `src/server/types/fields.ts` | Implemented (first graph PR; works without a model) |
 | **d2** | Format 17 schema (final once on `main`): internal nullable `atom.text_by`, `atom.text_via`, `bin_atom.text_by`, `bin_atom.text_via`, empty `atom_edge` (`(from_id, kind, anchor_key, to_id)`), `atom_link_pending`, `link_wake`, and `bin_link` tables with indexes (`atom_edge_ix_to`, `atom_edge_ix_link_one`, `atom_link_pending_ix_key`, `link_wake_ix_atom`), and `ST8` atom lines carrying `text_by`/`text_via` | Implemented (empty tables superseded by `d3a`–`d5`) |
@@ -367,11 +379,12 @@ Small PRs, rules first, each reviewed and preflighted before merge:
 | **d3b** | Bounded waking with `link_wake` (own security read) | Implemented |
 | **d4** | `SR5`-style sweep | Implemented |
 | **d5** | `links`, `backlinks` & `related` HTTP; `backlinks` & `related` MCP | Implemented |
-| **d6** | Info sections (`"Links to"`, `"Linked from"`, `"Related"`) | **Built** |
+| **d6** | Info sections (`"Replaced by"`, `"Takes the place of"`, `"Links to"`, `"Linked from"`, `"Related"`) | **Built** |
 | **d7** | Pressable `[[Plan]]` note links in the sandboxed Markdown reader (blue resolved, dashed unresolved only when complete, `Create “<Name>”?` app `Sheet`, non-shifting bottom status, focus return on Cancel) | **Built** |
 | **e** | Format 19: pluggable embedder config (default local Ollama no `A27`; typed/private-HTTP `A47`; outside HTTPS `A27`), Vault/`CL16` origin-bound keys, `store['vec_gen']`, `probe_vec` cosine check, `vec_queue` (`retry_at` +60 s) + `vec_state`, `atom_vec` (normal `ROWID` / `bytea`), two-road scan + live `content_hash` + `input_hash`, background `VecFiller`/`VecSync`, and server `VecRuntime` | **Built** (off by default, `DI14`; Settings › Search by meaning built) |
 | **f** | `query` (`POST /api/v1/query` and MCP `query` tool): passages up to ~1,500 cp, `score`, 3-step `sure` (unmeasured models self-calibrate from 24 public pairs; `calibrated: false` keeps meaning-only hits `low`), deterministic word rescue (measured on the 50-question set), `found_by`, `meaning` status, up to 3 `related` atoms | **Built** — renamed from `ask` in one cut with no alias (`SM14`); works with or without a model |
 | **g** | `⌘K` shell box integration (two-request flow with `~500 ms` pause; `"Close in meaning"`; pictures approved by owner before code) | **Built** — only calibrated `high`/`middling`, max 5, no scores/badges/yellow marks, silent on `off` (0 `/api/v1/query` calls via `meaningStatus`), `unavailable` (no rows, no notice), `catching_up` (ready rows shown, no notice) |
+| **h** | Follow-on work (`SM13`–`SM17`, `GR8`–`GR10`, Format 20): door calibration, `ask` → `query` one-cut rename, lean 24/256 `queries:` split, offline public exam, visible-only tags + `#` tag search + pressable tag chips + `common`, quoted note titles, `supersedes:` bonds + `SM16` ranking/signs, `names` on `/links`, and bonds screens (`shell-bonds.test.ts`) | **Built** |
 
 ## Open questions for the owner
 
