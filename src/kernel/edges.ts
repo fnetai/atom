@@ -58,6 +58,8 @@ const SUPERSEDES_FINGERPRINT_SAMPLES = [
   { fields: { supersedes: ["Old Plan", "dir/Other"] } },
   { fields: { supersedes: [["Old plan"]] } },
   { fields: { supersedes: [[["Old plan"]], "Plain Note"] } },
+  { text: "---\nsupersedes: [[2026]]\n---\n", fields: { supersedes: [[2026]] } },
+  { text: "---\nsupersedes: [[007]]\n---\n", fields: { supersedes: [[7]] } },
 ];
 
 /** GR3 (d4), GR9, GR10: hash of `FOLDING` and fixed link/quote/supersedes outputs (independent of runtime version). */

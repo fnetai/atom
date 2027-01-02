@@ -713,5 +713,31 @@ describe("properties module: classification, links, escaping, dates, and scale",
     expect(extractSupersedesItems(bareBadComma[0]!)).toBeNull();
     const bareBadColon = extractProperties("---\nsupersedes: [[Plan: one]]\n---\nBody", { supersedes: [[{"Plan": "one"}]] }, fixedOpts);
     expect(extractSupersedesItems(bareBadColon[0]!)).toBeNull();
+
+    // Bare safe integers: accepted when raw decimal spelling is exact; ambiguous/non-integer/boolean/null stay ignored.
+    const bareYear = extractProperties("---\nsupersedes: [[2026]]\n---\nBody", { supersedes: [[2026]] }, fixedOpts);
+    expect(extractSupersedesItems(bareYear[0]!)!.map(x => ({ text: x.text, raw: x.raw }))).toEqual([
+      { text: "[[2026]]", raw: "[[2026]]" },
+    ]);
+    const bareYearMixed = extractProperties(
+      "---\nsupersedes:\n  - [[2026]]\n  - [[007]]\n  - Plain Note\n---\nBody",
+      { supersedes: [[[2026]], [[7]], "Plain Note"] },
+      fixedOpts,
+    );
+    expect(extractSupersedesItems(bareYearMixed[0]!)!.map(x => ({ text: x.text, raw: x.raw }))).toEqual([
+      { text: "[[2026]]", raw: "[[2026]]" },
+      { text: "- - 7", raw: null },
+      { text: "Plain Note", raw: "Plain Note" },
+    ]);
+    for (const [raw, val] of [
+      ["[[007]]", [[7]]],
+      ["[[0x10]]", [[16]]],
+      ["[[2026.5]]", [[2026.5]]],
+      ["[[true]]", [[true]]],
+      ["[[null]]", [[null]]],
+    ] as const) {
+      const badEntry = extractProperties(`---\nsupersedes: ${raw}\n---\nBody`, { supersedes: val }, fixedOpts);
+      expect(extractSupersedesItems(badEntry[0]!)).toBeNull();
+    }
   });
 });

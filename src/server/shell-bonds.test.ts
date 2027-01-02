@@ -623,6 +623,20 @@ function buildStripTestScript(oldId: string): string {
       "Bare replacer mixed.md",
       `---\nsupersedes:\n  - [[Bare target plan]]\n  - [[Missing bare target]]\n  - Plain bare note\n---\n\n# Bare replacer mixed\n\nMixed bare list.`,
     );
+    const bareYearTargetId = await createNote("2026.md", "# 2026\n\nAnnual plan.");
+    await createNote("7.md", "# 7\n\nPlain seven.");
+    const bareYearReplacerId = await createNote(
+      "Year replacer.md",
+      `---\nsupersedes: [[2026]]\n---\n\n# Year replacer\n\nReplaces bare integer year.`,
+    );
+    const bareYearMissingId = await createNote(
+      "Year missing.md",
+      `---\nsupersedes: [[2027]]\n---\n\n# Year missing\n\nUnresolved bare integer year.`,
+    );
+    const bareLeadingZeroId = await createNote(
+      "Leading zero.md",
+      `---\nsupersedes: [[007]]\n---\n\n# Leading zero\n\nMust not match 7.`,
+    );
 
     const linksRes = await apiReq("GET", `/api/v1/atoms/${bareNewAliasId}/links?kind=supersedes`, { cookie: adaCookie });
     expect(linksRes.status).toBe(200);
@@ -631,6 +645,14 @@ function buildStripTestScript(oldId: string): string {
     const mixedLinks = await apiReq("GET", `/api/v1/atoms/${bareMixedId}/links?kind=supersedes`, { cookie: adaCookie });
     expect(mixedLinks.status).toBe(200);
     expect((mixedLinks.data.links as Array<{ id: string }>).map(l => l.id)).toContain(bareOldId);
+
+    const yearLinks = await apiReq("GET", `/api/v1/atoms/${bareYearReplacerId}/links?kind=supersedes`, { cookie: adaCookie });
+    expect(yearLinks.status).toBe(200);
+    expect((yearLinks.data.links as Array<{ id: string }>).map(l => l.id)).toEqual([bareYearTargetId]);
+
+    const zeroLinks = await apiReq("GET", `/api/v1/atoms/${bareLeadingZeroId}/links?kind=supersedes`, { cookie: adaCookie });
+    expect(zeroLinks.status).toBe(200);
+    expect(zeroLinks.data.links).toEqual([]);
 
     const p = await openChrome(chrome!, { finePointer: true });
     try {
@@ -671,6 +693,31 @@ function buildStripTestScript(oldId: string): string {
       expect(headSupText).toContain("[[Missing bare target]]");
       expect(headSupText).toContain("Plain bare note");
       expect(headSupText).not.toContain('[["Missing bare target"]]');
+
+      // Bare safe integer target `2026.md` shows strip + Replaced by from `[[2026]]`.
+      await p.go(`${origin}/atoms/${bareYearTargetId}`);
+      await waitFrame(p, `document.querySelector('article.md-preview') !== null`);
+      expect(await p.until(`document.querySelector('.draft-bar') !== null`, 6_000)).toBe(true);
+      await openInfoIfClosed(p);
+      expect(await p.until(`document.querySelector('[aria-labelledby="inspector-replaced-by-${bareYearTargetId}"]') !== null`, 6_000)).toBe(true);
+      const yearReplacedText = await p.evaluate<string>(`document.querySelector('[aria-labelledby="inspector-replaced-by-${bareYearTargetId}"]')?.textContent ?? ""`);
+      expect(yearReplacedText).toContain("Year replacer.md");
+
+      // Bare safe integer `[[2026]]` renders as resolved button `2026` in both Info and reader head.
+      await p.go(`${origin}/atoms/${bareYearReplacerId}`);
+      await waitFrame(p, `document.querySelector('button.md-prop-note-link[data-supersedes-key="2026"]') !== null`);
+      await openInfoIfClosed(p);
+      expect(await p.until(`document.querySelectorAll('button.note-link').length === 1`, 3_000)).toBe(true);
+      expect(await p.evaluate<string>(`document.querySelector('button.note-link')?.textContent?.trim() ?? ""`)).toBe("2026");
+      expect(await frameEval<string>(p, `document.querySelector('button.md-prop-note-link')?.textContent?.trim() ?? ""`)).toBe("2026");
+
+      // Unresolved bare safe integer `[[2027]]` renders as plain text `[[2027]]` (not nested).
+      await p.go(`${origin}/atoms/${bareYearMissingId}`);
+      await waitFrame(p, `document.querySelector('.md-prop-supersedes-list') !== null`);
+      await openInfoIfClosed(p);
+      expect(await p.until(`document.querySelector('.prop-supersedes-list') !== null`, 3_000)).toBe(true);
+      expect(await p.evaluate<string>(`document.querySelector('.prop-supersedes-list')?.textContent?.trim() ?? ""`)).toBe("[[2027]]");
+      expect(await frameEval<string>(p, `document.querySelector('.md-prop-supersedes-list')?.textContent?.trim() ?? ""`)).toBe("[[2027]]");
     } finally {
       await p.close();
     }

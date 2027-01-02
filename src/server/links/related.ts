@@ -438,7 +438,10 @@ async function rankSharedTags(
       }
     }
 
-    if (others.size + 1 >= linkBounds.tagRelatedPerTagMax) hitVisibleCap = true;
+    if (others.size + 1 >= linkBounds.tagRelatedPerTagMax) {
+      hitVisibleCap = true;
+      truncated = true;
+    }
     if (truncated) hitBound = true;
     tagInfos.push({
       tagKey,

@@ -517,6 +517,80 @@ describe("GR8 (Format 20): visible-only tags, Related rarest shared tag, and MCP
     }
   }, 60_000);
 
+  test("zero-oracle: exact 100 visible notes on a tag match with and without a closed note", async () => {
+    const rig = await openRig(newSqlite());
+    try {
+      const folder = (await rig.ask("POST", "/api/v1/atoms", { session: rig.admin, body: { parent_id: null, doc: { name: "CapOracle100", type: "atom.folder" } } })).body as Atom;
+      await rig.grantUser(folder.id, rig.aliceId, rig.editorRole);
+      const privateRes = await rig.ask("POST", "/api/v1/atoms", { session: rig.admin, body: { parent_id: null, doc: { name: "CapSecret100", type: "atom.folder" } } });
+      expect(privateRes.status).toBe(201);
+      const privateFolder = privateRes.body as Atom;
+      await rig.grantUser(privateFolder.id, rig.bobId, rig.editorRole);
+
+      const makeClosedBefore = async (name: string, tags: string[], maxVisibleId: string): Promise<void> => {
+        for (let attempt = 0; attempt < 40; attempt++) {
+          const note = await rig.makeNote(rig.admin, privateFolder.id, `${name}-${attempt}.md`, tags);
+          if (note.id < maxVisibleId) return;
+          const del = await rig.ask("DELETE", `/api/v1/atoms/${note.id}`, { session: rig.admin });
+          expect(del.status).toBe(204);
+        }
+        throw new Error(`could not generate a closed note id sorting before ${maxVisibleId}`);
+      };
+
+      const vis100: Id[] = [];
+      for (let i = 0; i < 100; i++) {
+        const note = await rig.makeNote(rig.alice, folder.id, `e100-${String(i).padStart(3, "0")}.md`, ["exact100"]);
+        vis100.push(note.id);
+      }
+      const max100 = [...vis100].sort().at(-1)!;
+      const before100 = await rig.ask("GET", `/api/v1/atoms/${vis100[0]!}/related?beyond=true&limit=50`, { session: rig.alice });
+      expect(before100.status).toBe(200);
+      await makeClosedBefore("closed100", ["exact100"], max100);
+      const after100 = await rig.ask("GET", `/api/v1/atoms/${vis100[0]!}/related?beyond=true&limit=50`, { session: rig.alice });
+      expect(after100.status).toBe(200);
+      expect(after100.body).toEqual(before100.body);
+    } finally {
+      await rig.close();
+    }
+  }, 60_000);
+
+  test("zero-oracle: exact 99 visible notes on a tag match with and without a closed note", async () => {
+    const rig = await openRig(newSqlite());
+    try {
+      const folder = (await rig.ask("POST", "/api/v1/atoms", { session: rig.admin, body: { parent_id: null, doc: { name: "CapOracle99", type: "atom.folder" } } })).body as Atom;
+      await rig.grantUser(folder.id, rig.aliceId, rig.editorRole);
+      const privateRes = await rig.ask("POST", "/api/v1/atoms", { session: rig.admin, body: { parent_id: null, doc: { name: "CapSecret99", type: "atom.folder" } } });
+      expect(privateRes.status).toBe(201);
+      const privateFolder = privateRes.body as Atom;
+      await rig.grantUser(privateFolder.id, rig.bobId, rig.editorRole);
+
+      const makeClosedBefore = async (name: string, tags: string[], maxVisibleId: string): Promise<void> => {
+        for (let attempt = 0; attempt < 40; attempt++) {
+          const note = await rig.makeNote(rig.admin, privateFolder.id, `${name}-${attempt}.md`, tags);
+          if (note.id < maxVisibleId) return;
+          const del = await rig.ask("DELETE", `/api/v1/atoms/${note.id}`, { session: rig.admin });
+          expect(del.status).toBe(204);
+        }
+        throw new Error(`could not generate a closed note id sorting before ${maxVisibleId}`);
+      };
+
+      const vis99: Id[] = [];
+      for (let i = 0; i < 99; i++) {
+        const note = await rig.makeNote(rig.alice, folder.id, `e99-${String(i).padStart(3, "0")}.md`, ["exact99"]);
+        vis99.push(note.id);
+      }
+      const max99 = [...vis99].sort().at(-1)!;
+      const before99 = await rig.ask("GET", `/api/v1/atoms/${vis99[0]!}/related?beyond=true&limit=50`, { session: rig.alice });
+      expect(before99.status).toBe(200);
+      await makeClosedBefore("closed99", ["exact99"], max99);
+      const after99 = await rig.ask("GET", `/api/v1/atoms/${vis99[0]!}/related?beyond=true&limit=50`, { session: rig.alice });
+      expect(after99.status).toBe(200);
+      expect(after99.body).toEqual(before99.body);
+    } finally {
+      await rig.close();
+    }
+  }, 60_000);
+
   pgTest("PostgreSQL parity: zero-oracle counts/spellings, neutrality, rarest tag, and folder_tags", async () => {
     await withFreshPg(async url => {
       const rig = await openRig(url);

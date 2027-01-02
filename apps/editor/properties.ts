@@ -51,6 +51,7 @@ export interface PropertyEntry {
   labelQuiet?: boolean;
   rawTags?: string | readonly unknown[];
   rawSupersedes?: string | readonly unknown[];
+  supersedesHead?: string;
   value: PropertyValue;
 }
 
@@ -973,12 +974,14 @@ export function extractProperties(
       fieldKey === "supersedes" && (typeof fields[fieldKey] === "string" || Array.isArray(fields[fieldKey]))
         ? (fields[fieldKey] as string | readonly unknown[])
         : undefined;
+    const supersedesHead = fieldKey === "supersedes" && block !== null ? block : undefined;
     out.push({
       key: fieldKey,
       label: quiet ? "(no name)" : plainPropertyText(labelSource),
       ...(quiet ? { labelQuiet: true } : {}),
       ...(rawTags !== undefined ? { rawTags } : {}),
       ...(rawSupersedes !== undefined ? { rawSupersedes } : {}),
+      ...(supersedesHead !== undefined ? { supersedesHead } : {}),
       value: classifyPropertyValue(
         fields[fieldKey],
         {
@@ -1191,7 +1194,7 @@ export function extractSupersedesItems(entry: PropertyEntry, opts?: PropertyForm
     return hasAny ? out : null;
   }
   if (val.kind === "nested" && Array.isArray(entry.rawSupersedes)) {
-    const bareWhole = unwrapBareWikiValue(entry.rawSupersedes);
+    const bareWhole = unwrapBareWikiValue(entry.rawSupersedes, entry.supersedesHead);
     if (bareWhole !== null && supersedesKeyOf(bareWhole) !== null) {
       return [{ text: plainPropertyText(bareWhole), raw: bareWhole.trim() }];
     }
@@ -1213,7 +1216,7 @@ export function extractSupersedesItems(entry: PropertyEntry, opts?: PropertyForm
         continue;
       }
       if (Array.isArray(rawEl)) {
-        const bare = unwrapBareWikiValue(rawEl);
+        const bare = unwrapBareWikiValue(rawEl, entry.supersedesHead);
         if (bare !== null && supersedesKeyOf(bare) !== null) {
           hasBareWiki = true;
           hasAny = true;
