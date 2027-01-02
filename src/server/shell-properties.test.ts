@@ -675,4 +675,20 @@ describe("properties module: classification, links, escaping, dates, and scale",
     expect(extractTagChipItems({ key: "other", label: "other", value: { kind: "text", text: "a, b" } })).toBeNull();
     expect(extractTagChipItems({ key: "tags", label: "tags", value: { kind: "text", text: " , " } })).toBeNull();
   });
+
+  test("extractSupersedesItems handles single string and list without comma splitting", () => {
+    const { extractSupersedesItems } = require("../../apps/editor/properties") as typeof import("../../apps/editor/properties");
+    const single = extractProperties("---\nsupersedes: Old heater, v1\n---\nBody", { supersedes: "Old heater, v1" }, fixedOpts);
+    expect(extractSupersedesItems(single[0]!)).toEqual([{ text: "Old heater, v1", raw: "Old heater, v1" }]);
+
+    const list = extractProperties("---\nsupersedes:\n  - Note A\n  - Note B\n---\nBody", { supersedes: ["Note A", " ", "Note B"] }, fixedOpts);
+    expect(extractSupersedesItems(list[0]!)!.map(x => ({ text: x.text, raw: x.raw }))).toEqual([
+      { text: "Note A", raw: "Note A" },
+      { text: " ", raw: null },
+      { text: "Note B", raw: "Note B" },
+    ]);
+
+    expect(extractSupersedesItems({ key: "other", label: "other", value: { kind: "text", text: "Note A" } })).toBeNull();
+    expect(extractSupersedesItems({ key: "supersedes", label: "supersedes", value: { kind: "text", text: "   " } })).toBeNull();
+  });
 });

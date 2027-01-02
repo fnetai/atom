@@ -42,6 +42,7 @@ import { AgentIcon } from "../ui/agent-icon";
 import { Banner, Button, Chevron, IconButton, InfoIcon, Pane, Section, TopBar, Waiting } from "../ui/components";
 import { Empty } from "../ui/empty-view";
 import { DraftBar } from "../ui/draft-bar";
+import { SupersededStrip } from "../superseded";
 import {
   clearSelection,
   consumeLongPress,
@@ -220,6 +221,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
           action={{ label: "Show", disabled: busy, onClick: () => void openContentMode(atom, "read") }}
         />
       ) : null}
+      <SupersededStrip atomId={atom.id} active={open !== null && open.mode === "read" && !left && atom.type === "atom.file.markdown"} />
       {open !== null && !isBuiltin ? (
         <p class="band-note">
           {`${open.app.scope} ${open.app.version} · in “`}

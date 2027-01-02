@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import {
   extractFrontmatterBlock,
   extractProperties,
+  extractSupersedesItems,
   extractTagChipItems,
   isQueriesListEntry,
   plainPropertyMultiline,
@@ -23,9 +24,12 @@ import {
   type PropertyScalarItem,
   type TagChipItem,
 } from "../../../apps/editor/properties";
+import { supersedesDisplayText, supersedesKeyOf } from "../../shared/supersedes";
+import { go } from "../address";
 import { openFindTag } from "../find-tag-open";
 import { Button, Section } from "../ui/components";
 import { KeyValue } from "../ui/key-value";
+import { NoteLink } from "../ui/note-link";
 import { TagChip } from "../ui/tag-chip";
 import { saidDate, saidWhenFully } from "../when-fully";
 
@@ -35,6 +39,7 @@ export interface InspectorPropertiesProps {
   fields: Record<string, unknown> | null;
   frontmatterError: string | null;
   canEdit?: boolean;
+  supersedesLinks?: ReadonlyMap<string, { id: string; name: string }>;
 }
 
 function sliceChars(text: string, max: number): { text: string; truncated: boolean } {
@@ -439,10 +444,44 @@ function TagChips({ items }: { items: readonly TagChipItem[] }) {
   );
 }
 
-function renderPropertyValue(entry: PropertyEntry, atomId: string) {
+function renderPropertyValue(
+  entry: PropertyEntry,
+  atomId: string,
+  supersedesLinks?: ReadonlyMap<string, { id: string; name: string }>,
+) {
   if (isQueriesListEntry(entry)) return <QueriesList atomId={atomId} items={entry.value.items} />;
   const tagItems = extractTagChipItems(entry);
   if (tagItems !== null) return <TagChips items={tagItems} />;
+  const supersedesItems = extractSupersedesItems(entry);
+  if (supersedesItems !== null) {
+    const shownItems = supersedesItems.slice(0, PROPERTY_LIST_CHIP_CAP);
+    return (
+      <div class="prop-supersedes-list">
+        {shownItems.map((it, idx) => {
+          const supKey = it.raw !== null ? supersedesKeyOf(it.raw) : null;
+          const target =
+            supersedesLinks !== undefined && supKey !== null ? supersedesLinks.get(supKey) : undefined;
+          const display =
+            target !== undefined && it.raw !== null
+              ? plainPropertyText(supersedesDisplayText(it.raw))
+              : it.text;
+          const label = sliceChars(display, PROPERTY_CHIP_CHAR_CAP).text;
+          if (target !== undefined) {
+            return (
+              <NoteLink key={idx} onClick={() => go({ place: "atoms", id: target.id })}>
+                {label}
+              </NoteLink>
+            );
+          }
+          return (
+            <span key={idx} class="prop-text">
+              {it.item !== undefined ? <ScalarChip item={it.item} capChars /> : <bdi dir="auto">{label}</bdi>}
+            </span>
+          );
+        })}
+      </div>
+    );
+  }
   const val = entry.value;
   if (val.kind === "none") return <span class="kv-quiet"><bdi dir="auto">—</bdi></span>;
   if (val.kind === "tick") return <TickOrNo checked={val.checked} />;
@@ -455,7 +494,7 @@ function renderPropertyValue(entry: PropertyEntry, atomId: string) {
   return <ClampedValue text={val.text} />;
 }
 
-export function InspectorProperties({ atomId, rawText, fields, frontmatterError, canEdit = false }: InspectorPropertiesProps) {
+export function InspectorProperties({ atomId, rawText, fields, frontmatterError, canEdit = false, supersedesLinks }: InspectorPropertiesProps) {
   const [expandedFor, setExpandedFor] = useState<string | null>(null);
   const [rawOpenFor, setRawOpenFor] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -566,7 +605,7 @@ export function InspectorProperties({ atomId, rawText, fields, frontmatterError,
                 <bdi dir="auto">{sliceChars(entry.label, PROPERTY_NAME_CHAR_CAP).text}</bdi>
               </span>
             ),
-            value: renderPropertyValue(entry, atomId),
+            value: renderPropertyValue(entry, atomId, supersedesLinks),
           }))}
         />
       </div>

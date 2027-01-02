@@ -1,7 +1,8 @@
 // Pure types, constants, endpoint definitions, and shaping helpers for Inspector links (d6).
 
-export type EdgeKind = "link" | "ref" | "trigger";
-export type SlotKey = "links" | "backlinks" | "related";
+export type EdgeKind = "link" | "ref" | "trigger" | "quote" | "supersedes";
+export type SlotKey = "replacedBy" | "links" | "backlinks" | "related";
+export type LinksSectionKey = SlotKey | "takesPlaceOf";
 export type SlotStatus = "idle" | "pending" | "ok" | "failed";
 
 export interface OutgoingLinkRow {
@@ -9,6 +10,7 @@ export interface OutgoingLinkRow {
   id: string;
   name: string;
   path: string[];
+  names?: string[];
   kind: EdgeKind;
 }
 
@@ -46,6 +48,7 @@ export interface LinksBatchState {
   atomId: string;
   committed: boolean;
   loadingHint: boolean;
+  replacedBy: SlotState<BacklinkRow>;
   links: SlotState<OutgoingLinkRow>;
   backlinks: SlotState<BacklinkRow>;
   related: SlotState<RelatedRow>;
@@ -53,12 +56,14 @@ export interface LinksBatchState {
 
 export interface ExpandedState {
   atomId: string;
+  replacedBy: boolean;
+  takesPlaceOf: boolean;
   links: boolean;
   backlinks: boolean;
   related: boolean;
 }
 
-export const SLOT_KEYS: readonly SlotKey[] = ["links", "backlinks", "related"];
+export const SLOT_KEYS: readonly SlotKey[] = ["replacedBy", "links", "backlinks", "related"];
 export const PREVIEW_COUNT = 5;
 export const SWITCH_DEBOUNCE_MS = 350;
 export const LOADING_HINT_MS = 1_000;
@@ -68,14 +73,12 @@ export const BACKLINKS_ALL_LIMIT = 100;
 export const RELATED_PREVIEW_LIMIT = 6;
 export const RELATED_ALL_LIMIT = 50;
 
-const RETRY_AFTER_MIN_MS = 50;
-const RETRY_AFTER_DEFAULT_MS = 1_000;
-const RETRY_AFTER_MAX_MS = 10_000;
-
 const KIND_PRIORITY: Record<EdgeKind, number> = {
   link: 0,
-  ref: 1,
-  trigger: 2,
+  quote: 1,
+  ref: 2,
+  trigger: 3,
+  supersedes: 4,
 };
 
 interface EndpointSpec {
@@ -84,15 +87,28 @@ interface EndpointSpec {
   extract: (raw: unknown) => { items: unknown[]; more: boolean; catchingUp: boolean };
 }
 
-/** Single table describing all three relation endpoints so loading logic stays shared. */
+/** Single table describing all four relation endpoints so loading logic stays shared. */
 export const LINK_ENDPOINTS: Record<SlotKey, EndpointSpec> = {
+  replacedBy: {
+    allAtOnce: false,
+    buildUrl: (encodedId, full) =>
+      `/api/v1/atoms/${encodedId}/backlinks?kind=supersedes&limit=${full ? BACKLINKS_ALL_LIMIT : BACKLINKS_PREVIEW_LIMIT}`,
+    extract: raw => {
+      const data = raw as { backlinks?: BacklinkRow[]; more?: boolean; catching_up?: boolean };
+      return {
+        items: data.backlinks ?? [],
+        more: Boolean(data.more),
+        catchingUp: Boolean(data.catching_up),
+      };
+    },
+  },
   links: {
     allAtOnce: true,
     buildUrl: encodedId => `/api/v1/atoms/${encodedId}/links`,
     extract: raw => {
       const data = raw as { links?: OutgoingLinkRow[]; more?: boolean; catching_up?: boolean };
       return {
-        items: dedupeOutgoing(data.links ?? []),
+        items: data.links ?? [],
         more: Boolean(data.more),
         catchingUp: Boolean(data.catching_up),
       };
@@ -144,6 +160,7 @@ export function emptyBatch(atomId: string): LinksBatchState {
     atomId,
     committed: false,
     loadingHint: false,
+    replacedBy: emptySlot<BacklinkRow>(),
     links: emptySlot<OutgoingLinkRow>(),
     backlinks: emptySlot<BacklinkRow>(),
     related: emptySlot<RelatedRow>(),
@@ -155,10 +172,36 @@ export function cloneBatch(b: LinksBatchState): LinksBatchState {
     atomId: b.atomId,
     committed: b.committed,
     loadingHint: b.loadingHint,
+    replacedBy: { ...b.replacedBy },
     links: { ...b.links },
     backlinks: { ...b.backlinks },
     related: { ...b.related },
   };
+}
+
+/**
+ * Splits outgoing link rows into `Takes the place of` (`supersedes`, deduplicated by `id`),
+ * `Links to` (deduplicated with `link > quote > ref > trigger`, omitting any note already in
+ * `Takes the place of`), and a key-indexed map for linking head `supersedes` values.
+ */
+export function splitOutgoingLinks(rows: readonly OutgoingLinkRow[]): {
+  takesPlaceOf: OutgoingLinkRow[];
+  linksTo: OutgoingLinkRow[];
+  supersedesByKey: Map<string, OutgoingLinkRow>;
+} {
+  const takesPlaceOf: OutgoingLinkRow[] = [];
+  const takesIds = new Set<string>();
+  const supersedesByKey = new Map<string, OutgoingLinkRow>();
+  for (const row of rows) {
+    if (row.kind !== "supersedes") continue;
+    if (row.key !== "" && !supersedesByKey.has(row.key)) supersedesByKey.set(row.key, row);
+    if (!takesIds.has(row.id)) {
+      takesIds.add(row.id);
+      takesPlaceOf.push(row);
+    }
+  }
+  const linksTo = dedupeOutgoing(rows.filter(r => r.kind !== "supersedes" && !takesIds.has(r.id)));
+  return { takesPlaceOf, linksTo, supersedesByKey };
 }
 
 export function dedupeOutgoing(rows: readonly OutgoingLinkRow[]): OutgoingLinkRow[] {
@@ -188,23 +231,4 @@ export function duplicateNames(rows: readonly { name: string }[]): Set<string> {
 export function parentNameOf(names: readonly string[]): string | null {
   const parent = names.at(-2);
   return typeof parent === "string" && parent !== "" ? parent : null;
-}
-
-function clampRetryMs(ms: number): number {
-  if (!Number.isFinite(ms)) return RETRY_AFTER_DEFAULT_MS;
-  return Math.min(RETRY_AFTER_MAX_MS, Math.max(RETRY_AFTER_MIN_MS, Math.round(ms)));
-}
-
-/** Parses `Retry-After` (seconds or HTTP-date) with fallback to response body `wait` seconds. */
-export function parseRetryAfterMs(header?: string | null, bodyWait?: unknown, nowMs = Date.now()): number {
-  if (typeof header === "string" && header.trim() !== "") {
-    const trimmed = header.trim();
-    if (/^\d+(?:\.\d+)?$/.test(trimmed)) return clampRetryMs(Number(trimmed) * 1_000);
-    const parsedDate = Date.parse(trimmed);
-    if (Number.isFinite(parsedDate)) return clampRetryMs(parsedDate - nowMs);
-  }
-  if (typeof bodyWait === "number" && Number.isFinite(bodyWait) && bodyWait >= 0) {
-    return clampRetryMs(bodyWait * 1_000);
-  }
-  return RETRY_AFTER_DEFAULT_MS;
 }

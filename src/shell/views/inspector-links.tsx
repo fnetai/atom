@@ -12,15 +12,17 @@ import {
   duplicateNames,
   parentNameOf,
   PREVIEW_COUNT,
+  splitOutgoingLinks,
   type BacklinkRow,
+  type LinksSectionKey,
   type OutgoingLinkRow,
   type RelatedRow,
-  type SlotKey,
 } from "./inspector-links-data";
 import { useInspectorLinks } from "./inspector-links-load";
 
 export interface InspectorLinksProps {
   atomId: string;
+  onSupersedesLinks?: (atomId: string, map: ReadonlyMap<string, { id: string; name: string }>) => void;
 }
 
 function joinDetail(parts: readonly ComponentChildren[]): ComponentChildren | undefined {
@@ -81,7 +83,7 @@ function LinksSection({
   );
 }
 
-export function InspectorLinks({ atomId }: InspectorLinksProps) {
+export function InspectorLinks({ atomId, onSupersedesLinks }: InspectorLinksProps) {
   const {
     view,
     expanded,
@@ -91,7 +93,7 @@ export function InspectorLinks({ atomId }: InspectorLinksProps) {
     expandSection,
     collapseSection,
   } = useInspectorLinks(atomId);
-  const sectionRefs = useRef<Partial<Record<SlotKey, HTMLDivElement | null>>>({});
+  const sectionRefs = useRef<Partial<Record<LinksSectionKey, HTMLDivElement | null>>>({});
 
   useEffect(() => {
     if (pendingFocusSection === null || !expanded[pendingFocusSection]) return;
@@ -101,22 +103,53 @@ export function InspectorLinks({ atomId }: InspectorLinksProps) {
       clearPendingFocus();
       target.focus({ preventScroll: true });
     }
-  }, [atomId, pendingFocusSection, expanded.links, expanded.backlinks, expanded.related, view]);
+  }, [atomId, pendingFocusSection, expanded.replacedBy, expanded.takesPlaceOf, expanded.links, expanded.backlinks, expanded.related, view]);
 
   const active = view !== null && view.committed ? view : null;
 
-  const shownLinks = useMemo<OutgoingLinkRow[]>(
-    () => (active === null ? [] : expanded.links ? active.links.items : active.links.items.slice(0, PREVIEW_COUNT)),
-    [active, expanded.links],
+  const { takesPlaceOf, linksTo, supersedesByKey } = useMemo(
+    () => splitOutgoingLinks(active?.links.items ?? []),
+    [active],
   );
-  const shownBacklinks = useMemo<BacklinkRow[]>(
+
+  useEffect(() => {
+    if (onSupersedesLinks === undefined) return;
+    const map = new Map<string, { id: string; name: string }>();
+    for (const [key, row] of supersedesByKey) map.set(key, { id: row.id, name: row.name });
+    onSupersedesLinks(atomId, map);
+  }, [atomId, onSupersedesLinks, supersedesByKey]);
+
+  const shownReplacedBy = useMemo<BacklinkRow[]>(
     () =>
       active === null
         ? []
-        : expanded.backlinks
-          ? active.backlinks.items
-          : active.backlinks.items.slice(0, PREVIEW_COUNT),
-    [active, expanded.backlinks],
+        : expanded.replacedBy
+          ? active.replacedBy.items
+          : active.replacedBy.items.slice(0, PREVIEW_COUNT),
+    [active, expanded.replacedBy],
+  );
+  const shownTakesPlaceOf = useMemo<OutgoingLinkRow[]>(
+    () => (expanded.takesPlaceOf ? takesPlaceOf : takesPlaceOf.slice(0, PREVIEW_COUNT)),
+    [takesPlaceOf, expanded.takesPlaceOf],
+  );
+  const shownLinks = useMemo<OutgoingLinkRow[]>(
+    () => (expanded.links ? linksTo : linksTo.slice(0, PREVIEW_COUNT)),
+    [linksTo, expanded.links],
+  );
+  const replacedByIds = useMemo(() => {
+    if (active === null || !active.replacedBy.hasLoaded) return new Set<string>();
+    return new Set(active.replacedBy.items.map(row => row.id));
+  }, [active]);
+  const linkedFromItems = useMemo<BacklinkRow[]>(
+    () =>
+      active === null
+        ? []
+        : active.backlinks.items.filter(row => row.kind !== "supersedes" && !replacedByIds.has(row.id)),
+    [active, replacedByIds],
+  );
+  const shownBacklinks = useMemo<BacklinkRow[]>(
+    () => (expanded.backlinks ? linkedFromItems : linkedFromItems.slice(0, PREVIEW_COUNT)),
+    [linkedFromItems, expanded.backlinks],
   );
   const shownRelated = useMemo<RelatedRow[]>(
     () =>
@@ -124,6 +157,7 @@ export function InspectorLinks({ atomId }: InspectorLinksProps) {
     [active, expanded.related],
   );
 
+  const replacedByDupes = useMemo(() => duplicateNames(shownReplacedBy), [shownReplacedBy]);
   const backlinkDupes = useMemo(() => duplicateNames(shownBacklinks), [shownBacklinks]);
   const relatedDupes = useMemo(() => duplicateNames(shownRelated), [shownRelated]);
 
@@ -139,15 +173,19 @@ export function InspectorLinks({ atomId }: InspectorLinksProps) {
     );
   }
 
-  const hasLinks = view.links.hasLoaded && view.links.items.length > 0;
-  const hasBacklinks = view.backlinks.hasLoaded && view.backlinks.items.length > 0;
+  const hasReplacedBy = view.replacedBy.hasLoaded && view.replacedBy.items.length > 0;
+  const hasTakesPlaceOf = view.links.hasLoaded && takesPlaceOf.length > 0;
+  const hasLinks = view.links.hasLoaded && linksTo.length > 0;
+  const hasBacklinks = view.backlinks.hasLoaded && linkedFromItems.length > 0;
   const hasRelated = view.related.hasLoaded && view.related.items.length > 0;
-  const hasAny = hasLinks || hasBacklinks || hasRelated;
+  const hasAny = hasReplacedBy || hasTakesPlaceOf || hasLinks || hasBacklinks || hasRelated;
   const catchingUp =
+    (view.replacedBy.hasLoaded && view.replacedBy.catchingUp) ||
     (view.links.hasLoaded && view.links.catchingUp) ||
     (view.backlinks.hasLoaded && view.backlinks.catchingUp) ||
     (view.related.hasLoaded && view.related.catchingUp);
   const hasFailed =
+    (!view.replacedBy.hasLoaded && view.replacedBy.status === "failed") ||
     (!view.links.hasLoaded && view.links.status === "failed") ||
     (!view.backlinks.hasLoaded && view.backlinks.status === "failed") ||
     (!view.related.hasLoaded && view.related.status === "failed");
@@ -156,12 +194,73 @@ export function InspectorLinks({ atomId }: InspectorLinksProps) {
 
   return (
     <div class="inspector-links" data-links-for={atomId}>
+      {hasReplacedBy ? (
+        <LinksSection
+          headingId={`inspector-replaced-by-${atomId}`}
+          title="Replaced by"
+          expanded={expanded.replacedBy}
+          hasMoreControl={view.replacedBy.items.length > PREVIEW_COUNT || view.replacedBy.more}
+          showMoreNote={expanded.replacedBy && view.replacedBy.more}
+          expandFailed={view.replacedBy.expandFailed}
+          onToggle={() => (expanded.replacedBy ? collapseSection("replacedBy") : expandSection("replacedBy"))}
+          onRetryExpand={() => expandSection("replacedBy")}
+          sectionRef={el => {
+            sectionRefs.current.replacedBy = el;
+          }}
+        >
+          {shownReplacedBy.map(item => {
+            const parent = replacedByDupes.has(item.name) ? parentNameOf(item.names) : null;
+            return (
+              <Row
+                key={item.id}
+                title={<bdi dir="auto">{plainShown(item.name)}</bdi>}
+                detail={joinDetail([
+                  parent !== null ? <bdi dir="auto">{plainShown(parent)}</bdi> : null,
+                  saidWhen(item.updated_at),
+                ])}
+                chevron
+                onClick={() => go({ place: "atoms", id: item.id })}
+              />
+            );
+          })}
+        </LinksSection>
+      ) : null}
+
+      {hasTakesPlaceOf ? (
+        <LinksSection
+          headingId={`inspector-takes-place-of-${atomId}`}
+          title="Takes the place of"
+          expanded={expanded.takesPlaceOf}
+          hasMoreControl={takesPlaceOf.length > PREVIEW_COUNT}
+          showMoreNote={false}
+          expandFailed={false}
+          onToggle={() => (expanded.takesPlaceOf ? collapseSection("takesPlaceOf") : expandSection("takesPlaceOf"))}
+          onRetryExpand={() => expandSection("takesPlaceOf")}
+          sectionRef={el => {
+            sectionRefs.current.takesPlaceOf = el;
+          }}
+        >
+          {shownTakesPlaceOf.map(item => {
+            const parent = item.names ? parentNameOf(item.names) : null;
+            return (
+              <Row
+                key={item.id}
+                title={<bdi dir="auto">{plainShown(item.name)}</bdi>}
+                detail={parent !== null ? <bdi dir="auto">{plainShown(parent)}</bdi> : undefined}
+                chevron
+                onClick={() => go({ place: "atoms", id: item.id })}
+              />
+            );
+          })}
+        </LinksSection>
+      ) : null}
+
       {hasLinks ? (
         <LinksSection
           headingId={`inspector-links-to-${atomId}`}
           title="Links to"
           expanded={expanded.links}
-          hasMoreControl={view.links.items.length > PREVIEW_COUNT || view.links.more}
+          hasMoreControl={linksTo.length > PREVIEW_COUNT || view.links.more}
           showMoreNote={expanded.links && view.links.more}
           expandFailed={false}
           onToggle={() => (expanded.links ? collapseSection("links") : expandSection("links"))}
@@ -174,7 +273,7 @@ export function InspectorLinks({ atomId }: InspectorLinksProps) {
             <Row
               key={item.id}
               title={<bdi dir="auto">{plainShown(item.name)}</bdi>}
-              detail={item.kind === "trigger" ? "Triggers" : undefined}
+              detail={item.kind === "quote" ? "Mentioned by title" : item.kind === "trigger" ? "Triggers" : undefined}
               chevron
               onClick={() => go({ place: "atoms", id: item.id })}
             />
@@ -187,7 +286,7 @@ export function InspectorLinks({ atomId }: InspectorLinksProps) {
           headingId={`inspector-linked-from-${atomId}`}
           title="Linked from"
           expanded={expanded.backlinks}
-          hasMoreControl={view.backlinks.items.length > PREVIEW_COUNT || view.backlinks.more}
+          hasMoreControl={linkedFromItems.length > PREVIEW_COUNT || view.backlinks.more}
           showMoreNote={expanded.backlinks && view.backlinks.more}
           expandFailed={view.backlinks.expandFailed}
           onToggle={() => (expanded.backlinks ? collapseSection("backlinks") : expandSection("backlinks"))}
@@ -203,7 +302,7 @@ export function InspectorLinks({ atomId }: InspectorLinksProps) {
                 key={item.id}
                 title={<bdi dir="auto">{plainShown(item.name)}</bdi>}
                 detail={joinDetail([
-                  item.kind === "trigger" ? "Triggered by" : null,
+                  item.kind === "quote" ? "Mentioned by title" : item.kind === "trigger" ? "Triggered by" : null,
                   parent !== null ? <bdi dir="auto">{plainShown(parent)}</bdi> : null,
                   saidWhen(item.updated_at),
                 ])}

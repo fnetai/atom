@@ -22,6 +22,7 @@ interface FrameWikiLinkTarget {
 
 interface FrameWikiLinksSnapshot {
   resolved: string[];
+  supersedesResolved: string[];
   complete: boolean;
 }
 
@@ -66,6 +67,7 @@ interface WikiLinksModule {
     clear(frame?: string): void;
     handleWanted(frame: string): Promise<void>;
     handlePress(frame: string, rawKey: unknown, rawName: unknown): Promise<WikiLinkPressOutcome>;
+    handleSupersedesPress(frame: string, rawKey: unknown): boolean;
     setOutcomeListener(fn: ((outcome: Exclude<WikiLinkPressOutcome, { kind: "ignored" }>) => void) | null): void;
   };
   onWikiLinkOutcome(fn: ((outcome: Exclude<WikiLinkPressOutcome, { kind: "ignored" }>) => void) | null): void;
@@ -182,6 +184,28 @@ describe("frame-wiki-links helpers (d7)", () => {
     expect([...map.keys()]).toEqual(["plan"]);
     expect(map.get("plan")).toEqual({ key: "plan", id: "id-plan", name: "Plan.md", path: ["root", "id-plan"] });
   });
+
+  test("handleSupersedesPress opens strictly by server-resolved map key and ignores unknown/unfolded keys", async () => {
+    const { createFrameWikiLinksController } = await loadWikiLinks();
+    const opened: string[] = [];
+    const sent: FrameWikiLinksSnapshot[] = [];
+    const ctrl = createFrameWikiLinksController({
+      fetchLinks: async () =>
+        okLinks([
+          { key: "old plan", id: "sup-1", name: "Old plan.md", path: ["dir"], kind: "supersedes" },
+          { key: "other", id: "lnk-1", name: "Other.md", path: ["dir"], kind: "link" },
+        ]),
+      onOpen: t => opened.push(t.id),
+    });
+    ctrl.start({ frame: "/f/sup", atomId: "a1", parentId: "dir", postState: s => sent.push(s) });
+    ctrl.markDelivered("/f/sup");
+    await ctrl.handleWanted("/f/sup");
+    expect(sent.at(-1)).toEqual({ resolved: ["other"], supersedesResolved: ["old plan"], complete: true });
+    expect(ctrl.handleSupersedesPress("/f/sup", "Old plan")).toBe(false);
+    expect(ctrl.handleSupersedesPress("/f/sup", "other")).toBe(false);
+    expect(ctrl.handleSupersedesPress("/f/sup", "old plan")).toBe(true);
+    expect(opened).toEqual(["sup-1"]);
+  });
 });
 
 describe("createFrameWikiLinksController (d7)", () => {
@@ -215,20 +239,20 @@ describe("createFrameWikiLinksController (d7)", () => {
     expect(sent).toEqual([]);
 
     await ctrl.handleWanted("/f/1");
-    expect(sent.at(-1)).toEqual({ resolved: ["plan"], complete: true });
+    expect(sent.at(-1)).toEqual({ resolved: ["plan"], supersedesResolved: [], complete: true });
 
     mode = "catching_up";
     await ctrl.handleWanted("/f/1");
-    expect(sent.at(-1)).toEqual({ resolved: ["plan"], complete: false });
+    expect(sent.at(-1)).toEqual({ resolved: ["plan"], supersedesResolved: [], complete: false });
 
     mode = "more";
     await ctrl.handleWanted("/f/1");
-    expect(sent.at(-1)).toEqual({ resolved: ["plan"], complete: false });
+    expect(sent.at(-1)).toEqual({ resolved: ["plan"], supersedesResolved: [], complete: false });
 
     // Failure keeps last known resolved keys and marks complete: false.
     mode = "failed";
     await ctrl.handleWanted("/f/1");
-    expect(sent.at(-1)).toEqual({ resolved: ["plan"], complete: false });
+    expect(sent.at(-1)).toEqual({ resolved: ["plan"], supersedesResolved: [], complete: false });
   });
 
   test("ignores stale /links answers after clear or frame switch", async () => {
@@ -333,7 +357,7 @@ describe("createFrameWikiLinksController (d7)", () => {
       target: { key: "budget", id: "id-budget", name: "Budget.md", path: ["dir1"] },
     });
     expect(opened).toEqual(["id-budget"]);
-    expect(sent.at(-1)).toEqual({ resolved: ["budget"], complete: true });
+    expect(sent.at(-1)).toEqual({ resolved: ["budget"], supersedesResolved: [], complete: true });
 
     // catching_up and more -> never offer Create, frame notified complete: false.
     mode = "catching_up";
@@ -428,7 +452,7 @@ describe("createFrameWikiLinksController (d7)", () => {
     );
     await p1;
     expect(calls).toBe(2);
-    expect(sent).toEqual([{ resolved: ["plan", "fresh"], complete: true }]);
+    expect(sent).toEqual([{ resolved: ["plan", "fresh"], supersedesResolved: [], complete: true }]);
 
     // Clearing while a follow-up is pending prevents any second fetch.
     const held = deferred<Answer<{ links?: unknown; catching_up?: unknown; more?: unknown }>>();
@@ -573,7 +597,7 @@ describe("frame-host wiki-link wiring & security gating (d7)", () => {
     globalThis.fetch = (async (input: string | URL | Request) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       fetchedUrls.push(url);
-      if (url.includes("/links?kind=link")) {
+      if (url.includes("/links")) {
         linksAttempts++;
         if (linksAttempts === 1) {
           return new Response(JSON.stringify({ error: "rate.limited", wait: 0.05 }), {
@@ -647,7 +671,7 @@ describe("frame-host wiki-link wiring & security gating (d7)", () => {
       emitMsg("null", frame1.contentWindow, { atom: "wiki-links-wanted" });
       await waitUntil(() => linksAttempts === 2 && postedToFrame.length === 1);
       expect(linksAttempts).toBe(2);
-      expect(postedToFrame).toEqual([{ atom: "wiki-links", resolved: ["plan"], complete: false }]);
+      expect(postedToFrame).toEqual([{ atom: "wiki-links", resolved: ["plan"], supersedesResolved: [], complete: false }]);
 
       // Bad origin and mismatched name ignored.
       emitMsg("http://evil.example", frame1.contentWindow, { atom: "wiki-link-press", key: "plan", name: "Plan" });
