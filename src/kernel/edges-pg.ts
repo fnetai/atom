@@ -94,12 +94,13 @@ export async function supersedesOutgoingPairsPg(
   const pairs = new Set<string>();
   if (fromIds.length === 0 || toIds.length === 0) return pairs;
   const rows = await pg<{ from_id: Id; to_id: Id }[]>`
-    SELECT DISTINCT from_id, to_id
+    SELECT from_id, to_id
     FROM atom_edge
     WHERE kind = 'supersedes'
       AND from_id = ANY(${pg.array([...new Set(fromIds)], "TEXT")})
       AND to_id = ANY(${pg.array([...new Set(toIds)], "TEXT")})
-    ORDER BY from_id COLLATE "C" ASC, to_id COLLATE "C" ASC
+    GROUP BY from_id, to_id
+    ORDER BY from_id ASC, to_id ASC
   `;
   for (const r of rows) pairs.add(`${r.from_id}\0${r.to_id}`);
   return pairs;

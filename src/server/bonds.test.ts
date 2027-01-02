@@ -461,10 +461,16 @@ async function runGr10Sm16Suite(storeUrl: string) {
     expect(cycALinks.body.links.map((l: any) => l.id)).toEqual([cycB.id]);
     expect(cycBLinks.body.links.map((l: any) => l.id)).toEqual([cycA.id]);
     const cycSearch = await rig.ask("POST", "/api/v1/search", { session: rig.alice, body: { q: "Mutual cycle keyword" } });
+    if (cycSearch.status !== 200) {
+      throw new Error(`cycSearch status=${cycSearch.status} body=${JSON.stringify(cycSearch.body)}`);
+    }
     for (const row of cycSearch.body.atoms) {
       expect(row.superseded).toBeUndefined();
     }
     const cycQuery = await rig.ask("POST", "/api/v1/query", { session: rig.alice, body: { query: "Mutual cycle keyword" } });
+    if (cycQuery.status !== 200) {
+      throw new Error(`cycQuery status=${cycQuery.status} body=${JSON.stringify(cycQuery.body)}`);
+    }
     for (const p of cycQuery.body.passages) {
       expect(p.superseded).toBeUndefined();
       expect(p.superseded_by).toBeUndefined();
