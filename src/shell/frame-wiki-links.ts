@@ -12,6 +12,7 @@
 
 import { fold } from "../shared/fold";
 import { api, type Answer } from "./api";
+import { parseRetryAfterMs } from "./retry-after";
 import { clearWikiLinkUi, showWikiLinkStatus, wikiLinkOffer } from "./wiki-link-ui";
 
 export const WIKI_LINK_KEY_MAX_BYTES = 255;
@@ -19,9 +20,6 @@ export const WIKI_LINK_PRESS_CAP = 200;
 export const WIKI_LINKS_WANTED_CAP = 200;
 export const WIKI_LINK_TIMEOUT_MS = 10_000;
 
-const RETRY_AFTER_MIN_MS = 50;
-const RETRY_AFTER_DEFAULT_MS = 1_000;
-const RETRY_AFTER_MAX_MS = 10_000;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const utf8 = new TextEncoder();
 
@@ -34,6 +32,7 @@ export interface FrameWikiLinkTarget {
 
 export interface FrameWikiLinksSnapshot {
   resolved: string[];
+  supersedesResolved: string[];
   complete: boolean;
 }
 
@@ -81,6 +80,7 @@ interface ActiveBinding {
   catchingUp: boolean;
   more: boolean;
   byKey: Map<string, FrameWikiLinkTarget>;
+  supersedesByKey: Map<string, FrameWikiLinkTarget>;
   wantedCount: number;
   wantedInFlight: boolean;
   wantedPending: boolean;
@@ -91,7 +91,7 @@ interface ActiveBinding {
 
 /** Validates that a frame-supplied key is a canonical folded UTF-8 link key within 255 bytes. */
 export function validateWikiLinkKey(raw: unknown): string | null {
-  if (typeof raw !== "string" || raw.length === 0) return null;
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > WIKI_LINK_KEY_MAX_BYTES) return null;
   if (!raw.isWellFormed() || CONTROL_CHAR_RE.test(raw)) return null;
   if (utf8.encode(raw).byteLength > WIKI_LINK_KEY_MAX_BYTES) return null;
   if (raw !== fold(raw)) return null;
@@ -124,12 +124,21 @@ function fitsNewNoteFileName(name: string): boolean {
 
 /** Builds a key-indexed map of resolved `kind === "link"` entries, ignoring refs/triggers and malformed rows. */
 export function extractLinkTargets(rawLinks: unknown): Map<string, FrameWikiLinkTarget> {
+  return extractTargetsByKind(rawLinks, "link");
+}
+
+/** Builds a key-indexed map of resolved `kind === "supersedes"` entries for linking head properties. */
+export function supersedesLinkTargets(rawLinks: unknown): Map<string, FrameWikiLinkTarget> {
+  return extractTargetsByKind(rawLinks, "supersedes");
+}
+
+function extractTargetsByKind(rawLinks: unknown, wantKind: "link" | "supersedes"): Map<string, FrameWikiLinkTarget> {
   const byKey = new Map<string, FrameWikiLinkTarget>();
   if (!Array.isArray(rawLinks)) return byKey;
   for (const item of rawLinks) {
     if (item === null || typeof item !== "object") continue;
     const row = item as Record<string, unknown>;
-    if (row.kind !== "link") continue;
+    if (row.kind !== wantKind) continue;
     const key = validateWikiLinkKey(row.key);
     if (key === null || byKey.has(key)) continue;
     if (typeof row.id !== "string" || row.id.length === 0) continue;
@@ -140,23 +149,6 @@ export function extractLinkTargets(rawLinks: unknown): Map<string, FrameWikiLink
   return byKey;
 }
 
-function clampRetryMs(ms: number): number {
-  if (!Number.isFinite(ms)) return RETRY_AFTER_DEFAULT_MS;
-  return Math.min(RETRY_AFTER_MAX_MS, Math.max(RETRY_AFTER_MIN_MS, Math.round(ms)));
-}
-
-function parseRetryAfterMs(header?: string | null, bodyWait?: unknown, nowMs = Date.now()): number {
-  if (typeof header === "string" && header.trim() !== "") {
-    const trimmed = header.trim();
-    if (/^\d+(?:\.\d+)?$/.test(trimmed)) return clampRetryMs(Number(trimmed) * 1_000);
-    const parsedDate = Date.parse(trimmed);
-    if (Number.isFinite(parsedDate)) return clampRetryMs(parsedDate - nowMs);
-  }
-  if (typeof bodyWait === "number" && Number.isFinite(bodyWait) && bodyWait >= 0) {
-    return clampRetryMs(bodyWait * 1_000);
-  }
-  return RETRY_AFTER_DEFAULT_MS;
-}
 
 function sleepAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
   if (signal.aborted) return Promise.resolve(false);
@@ -198,7 +190,7 @@ async function defaultFetchLinks(
   atomId: string,
   signal: AbortSignal,
 ): Promise<Answer<{ links?: unknown; catching_up?: unknown; more?: unknown }>> {
-  const url = `/api/v1/atoms/${encodeURIComponent(atomId)}/links?kind=link`;
+  const url = `/api/v1/atoms/${encodeURIComponent(atomId)}/links`;
   const first = await fetchJsonWithTimeout<{ links?: unknown; catching_up?: unknown; more?: unknown; wait?: unknown }>(url, signal);
   if (first.aborted || first.status !== 429) return first;
   const waitMs = parseRetryAfterMs(first.retryAfter, first.data?.wait);
@@ -223,6 +215,7 @@ export interface FrameWikiLinksController {
   clear(frame?: string): void;
   handleWanted(frame: string): Promise<void>;
   handlePress(frame: string, rawKey: unknown, rawName: unknown): Promise<WikiLinkPressOutcome>;
+  handleSupersedesPress(frame: string, rawKey: unknown): boolean;
   setOutcomeListener(fn: ((outcome: Exclude<WikiLinkPressOutcome, { kind: "ignored" }>) => void) | null): void;
 }
 
@@ -249,6 +242,7 @@ export function createFrameWikiLinksController(overrides?: Partial<FrameWikiLink
     if (!binding.delivered) return;
     binding.postState({
       resolved: [...binding.byKey.keys()],
+      supersedesResolved: [...binding.supersedesByKey.keys()],
       complete: binding.complete,
     });
   }
@@ -259,6 +253,7 @@ export function createFrameWikiLinksController(overrides?: Partial<FrameWikiLink
   ): boolean {
     if (data === null || typeof data !== "object") return false;
     binding.byKey = extractLinkTargets(data.links);
+    binding.supersedesByKey = supersedesLinkTargets(data.links);
     binding.catchingUp = data.catching_up === true;
     binding.more = data.more === true;
     binding.complete = !binding.catchingUp && !binding.more;
@@ -292,6 +287,7 @@ export function createFrameWikiLinksController(overrides?: Partial<FrameWikiLink
       catchingUp: false,
       more: false,
       byKey: new Map(),
+      supersedesByKey: new Map(),
       wantedCount: 0,
       wantedInFlight: false,
       wantedPending: false,
@@ -339,6 +335,7 @@ export function createFrameWikiLinksController(overrides?: Partial<FrameWikiLink
           // for the superseded answer. Keep fresh rows if valid, then run once more.
           if (res.ok && res.status === 200 && res.data !== null && typeof res.data === "object") {
             binding.byKey = extractLinkTargets(res.data.links);
+            binding.supersedesByKey = supersedesLinkTargets(res.data.links);
             binding.catchingUp = res.data.catching_up === true;
             binding.more = res.data.more === true;
             binding.complete = false;
@@ -484,12 +481,28 @@ export function createFrameWikiLinksController(overrides?: Partial<FrameWikiLink
     }
   }
 
+  function handleSupersedesPress(frame: string, rawKey: unknown): boolean {
+    const binding = active;
+    if (binding === null || binding.frame !== frame || !binding.delivered || binding.abort.signal.aborted) {
+      return false;
+    }
+    if (binding.pressCount >= WIKI_LINK_PRESS_CAP) return false;
+    binding.pressCount++;
+    const key = validateWikiLinkKey(rawKey);
+    if (key === null) return false;
+    const target = binding.supersedesByKey.get(key);
+    if (target === undefined) return false;
+    deps.onOpen(target);
+    return true;
+  }
+
   return {
     start,
     markDelivered,
     clear,
     handleWanted,
     handlePress,
+    handleSupersedesPress,
     setOutcomeListener(fn) {
       outcomeListener = fn;
     },
@@ -562,6 +575,9 @@ export const handleWikiLinkPress = (
   rawKey: unknown,
   rawName: unknown,
 ): Promise<WikiLinkPressOutcome> => shellWikiLinks.handlePress(frame, rawKey, rawName);
+/** Handles a `{ atom: "supersedes-press", key }` message from the active reader frame. */
+export const handleSupersedesPress = (frame: string, rawKey: unknown): boolean =>
+  shellWikiLinks.handleSupersedesPress(frame, rawKey);
 /** Registers the shell UI listener for resolved/unresolved wiki-link press outcomes (Sheet / bottom status). */
 export const onWikiLinkOutcome = (
   fn: ((outcome: Exclude<WikiLinkPressOutcome, { kind: "ignored" }>) => void) | null,

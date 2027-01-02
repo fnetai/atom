@@ -4,7 +4,7 @@
 // plain-word Permissions), closed "More" disclosure (Created/Created by, ID, Type, Revision, and
 // Show source for every kind). Listed-not-got atoms (W7) show minimal Info alone.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { escapeWireJson } from "../../shared/shown";
 import { inspectTextFormat } from "../../../apps/editor/io";
 import { plainList, shownValue } from "../../../apps/editor/properties";
@@ -26,6 +26,7 @@ import { Row } from "../ui/row";
 import { AtomKindIcon, VaultIcon } from "../ui/icons";
 import { KeyValue } from "../ui/key-value";
 import keyValueCss from "../ui/key-value.css" with { type: "file" };
+import noteLinkCss from "../ui/note-link.css" with { type: "file" };
 import tagChipCss from "../ui/tag-chip.css" with { type: "file" };
 import { columns } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
@@ -99,7 +100,7 @@ function ownerOf(path: readonly AtomSeen[]): { isYou: boolean; name: string } | 
 /** Lazily loaded Markdown Properties section for Info (keeps `inspector.tsx` and Home lean). */
 const LazyInspectorProperties = lazyPart<InspectorPropertiesProps>({
   load: () => import("./inspector-properties").then(m => m.InspectorProperties),
-  styles: [keyValueCss, tagChipCss, inspectorPropertiesCss],
+  styles: [keyValueCss, tagChipCss, noteLinkCss, inspectorPropertiesCss],
   waiting: null,
 });
 
@@ -156,6 +157,10 @@ export function Inspector({
   const more = moreFor === atom.id;
   const showMore = (open: boolean) => setMoreFor(open ? atom.id : null);
   const [fullAtom, setFullAtom] = useState<AtomSeen | null>(null);
+  const [supersedesState, setSupersedesState] = useState<{ atomId: string; map: ReadonlyMap<string, { id: string; name: string }> } | null>(null);
+  const onSupersedesLinks = useCallback((id: string, map: ReadonlyMap<string, { id: string; name: string }>) => {
+    setSupersedesState({ atomId: id, map });
+  }, []);
   const [apps, setApps] = useState<App[]>([]);
   const [appsFailure, setAppsFailure] = useState("");
   const [appsGone, setAppsGone] = useState(false);
@@ -507,6 +512,7 @@ export function Inspector({
           fields={mdFields}
           frontmatterError={mdFrontmatterError}
           canEdit={canChange && heldPerms["atom.edit"] === true}
+          supersedesLinks={supersedesState?.atomId === shown.id ? supersedesState.map : undefined}
         />
       ) : null}
       {/* FL1, UX17: Content section only when user doc/config fields exist (never raw file text or bare Show source). */}
@@ -606,7 +612,7 @@ export function Inspector({
           </div>
         ) : null}
       </div>
-      {got && protectedUrn === null ? <LazyInspectorLinks atomId={shown.id} /> : null}
+      {got && protectedUrn === null ? <LazyInspectorLinks atomId={shown.id} onSupersedesLinks={onSupersedesLinks} /> : null}
       {choosing ? (
         <Sheet title="Open with" cancel="Cancel" onClose={() => choose(false)}>
           <List label="Open with" inset>

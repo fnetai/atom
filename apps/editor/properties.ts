@@ -48,6 +48,7 @@ export interface PropertyEntry {
   label: string;
   labelQuiet?: boolean;
   rawTags?: string | readonly unknown[];
+  rawSupersedes?: string | readonly unknown[];
   value: PropertyValue;
 }
 
@@ -966,11 +967,16 @@ export function extractProperties(
       fieldKey === "tags" && (typeof fields[fieldKey] === "string" || Array.isArray(fields[fieldKey]))
         ? (fields[fieldKey] as string | readonly unknown[])
         : undefined;
+    const rawSupersedes =
+      fieldKey === "supersedes" && (typeof fields[fieldKey] === "string" || Array.isArray(fields[fieldKey]))
+        ? (fields[fieldKey] as string | readonly unknown[])
+        : undefined;
     out.push({
       key: fieldKey,
       label: quiet ? "(no name)" : plainPropertyText(labelSource),
       ...(quiet ? { labelQuiet: true } : {}),
       ...(rawTags !== undefined ? { rawTags } : {}),
+      ...(rawSupersedes !== undefined ? { rawSupersedes } : {}),
       value: classifyPropertyValue(
         fields[fieldKey],
         {
@@ -1144,6 +1150,42 @@ export function extractTagChipItems(entry: PropertyEntry): TagChipItem[] | null 
       if (escaped !== "") out.push({ text: escaped, tag: null });
     }
     return validCount > 0 ? out : null;
+  }
+  return null;
+}
+
+export interface SupersedesItem {
+  text: string;
+  raw: string | null;
+  item?: PropertyScalarItem;
+}
+
+/**
+ * Extracts `supersedes` property entries (single string or list of strings, never comma-split).
+ * Returns `null` when not a `supersedes` entry or when no non-empty string value exists.
+ */
+export function extractSupersedesItems(entry: PropertyEntry): SupersedesItem[] | null {
+  if (entry.key !== "supersedes") return null;
+  const val = entry.value;
+  if (val.kind === "text") {
+    const raw = (typeof entry.rawSupersedes === "string" ? entry.rawSupersedes : val.text).trim();
+    return raw !== "" ? [{ text: val.text, raw }] : null;
+  }
+  if (val.kind === "list") {
+    if (val.items.length === 0) return null;
+    const rawArr = Array.isArray(entry.rawSupersedes) && entry.rawSupersedes.length === val.items.length ? entry.rawSupersedes : null;
+    let hasAny = false;
+    const out: SupersedesItem[] = val.items.map((item, idx) => {
+      if (item.kind !== "text") return { text: item.text, raw: null, item };
+      const rawCandidate = rawArr !== null ? (typeof rawArr[idx] === "string" ? rawArr[idx] : null) : item.text;
+      const trimmed = rawCandidate !== null ? rawCandidate.trim() : "";
+      if (trimmed !== "") {
+        hasAny = true;
+        return { text: item.text, raw: trimmed, item };
+      }
+      return { text: item.text, raw: null, item };
+    });
+    return hasAny ? out : null;
   }
   return null;
 }

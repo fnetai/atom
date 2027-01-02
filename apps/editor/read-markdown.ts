@@ -2,11 +2,13 @@
 // Renders server-parsed Markdown properties (via shared pure `properties.ts`) and ONLY the
 // DOMPurify-sanitized rendered text (no toolbar, no Write/Save/LF/BOM chrome, no CodeMirror).
 
+import { supersedesDisplayText, supersedesKeyOf } from "../../src/shared/supersedes";
 import { splitFrontmatter } from "./frontmatter";
 import type { AtomRecord } from "./io";
 import {
   extractFrontmatterBlock,
   extractProperties,
+  extractSupersedesItems,
   extractTagChipItems,
   isQueriesListEntry,
   plainPropertyMultiline,
@@ -21,6 +23,7 @@ import {
   PROPERTY_VALUE_CHAR_CAP,
   type PropertyEntry,
   type PropertyScalarItem,
+  type SupersedesItem,
   type TagChipItem,
 } from "./properties";
 import { createMarkdownRenderer, formatDisplayLinkUrl, HEADING_ID_PREFIX, slugifyHeading } from "./sanitize";
@@ -107,6 +110,33 @@ export function mountReadMarkdown(
   let resizeObserver: ResizeObserver | null = null;
   let rafId: number | null = null;
   let hasTagChips = false;
+  let hasSupersedes = false;
+  const supersedesSlots: Array<{
+    key: string;
+    el: HTMLElement;
+    text: string;
+    raw: string;
+    item?: PropertyScalarItem;
+    capChars: boolean;
+  }> = [];
+
+  function fillSupersedesSlot(slot: (typeof supersedesSlots)[number], resolved: boolean): void {
+    slot.el.textContent = "";
+    const display = resolved ? plainPropertyText(supersedesDisplayText(slot.raw)) : slot.text;
+    const shown = slot.capChars ? sliceChars(display, PROPERTY_CHIP_CHAR_CAP).text : display;
+    if (resolved) {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "md-prop-note-link";
+      btn.dataset.supersedesKey = slot.key;
+      btn.append(makeBdi(shown));
+      slot.el.append(btn);
+    } else if (slot.item !== undefined) {
+      slot.el.append(renderScalarNode(slot.item, slot.capChars));
+    } else {
+      slot.el.append(makeBdi(shown));
+    }
+  }
 
   function makeBdi(text: string): HTMLElement {
     const bdi = doc.createElement("bdi");
@@ -187,6 +217,7 @@ export function mountReadMarkdown(
     const val = entry.value;
 
     let tagItems: TagChipItem[] | null = null;
+    let supersedesItems: SupersedesItem[] | null = null;
     if (val.kind === "none" || val.kind === "tick") {
       dd.append(renderScalarNode(val, false));
     } else if (val.kind === "link") {
@@ -413,6 +444,28 @@ export function mountReadMarkdown(
       });
 
       dd.append(summary, expandedWrap);
+    } else if ((supersedesItems = extractSupersedesItems(entry)) !== null && (val.kind === "text" || val.kind === "list")) {
+      const list = doc.createElement("div");
+      list.className = "md-prop-supersedes-list";
+      const cap = val.kind === "list" ? PROPERTY_LIST_CHIP_CAP : 1;
+      for (const sItem of supersedesItems.slice(0, cap)) {
+        const key = sItem.raw !== null ? supersedesKeyOf(sItem.raw) : null;
+        if (key !== null && sItem.raw !== null) {
+          hasSupersedes = true;
+          const slotEl = doc.createElement("span");
+          slotEl.className = "md-prop-supersedes-slot";
+          slotEl.dataset.supersedesKey = key;
+          const slot = { key, el: slotEl, text: sItem.text, raw: sItem.raw, item: sItem.item, capChars: true };
+          supersedesSlots.push(slot);
+          fillSupersedesSlot(slot, false);
+          list.append(slotEl);
+        } else if (sItem.item !== undefined) {
+          list.append(renderScalarNode(sItem.item, true));
+        } else {
+          list.append(makeBdi(sliceChars(sItem.text, PROPERTY_CHIP_CHAR_CAP).text));
+        }
+      }
+      dd.append(list);
     } else if (val.kind === "list") {
       const chips = doc.createElement("div");
       chips.className = "md-prop-chips";
@@ -786,9 +839,17 @@ export function mountReadMarkdown(
   }
   container.append(root);
 
-  if ((wikiLinks.length > 0 || hasTagChips) && parentOrigin !== null && win !== null) {
+  if (parentOrigin !== null && win !== null) {
     onParentMessage = (event: MessageEvent) => {
       if (event.source !== win.parent || event.origin !== parentOrigin) return;
+      if (event.data?.atom === "compensate-scroll") {
+        const delta = event.data.delta;
+        if (typeof delta === "number" && Number.isFinite(delta) && delta > 0 && delta <= 200) {
+          if (article.scrollTop > 0) article.scrollTop += delta;
+          else if (doc.scrollingElement && doc.scrollingElement.scrollTop > 0) doc.scrollingElement.scrollTop += delta;
+        }
+        return;
+      }
       if (event.data?.atom === "wiki-links") {
         const resolved = new Set<string>();
         if (Array.isArray(event.data.resolved)) {
@@ -797,6 +858,15 @@ export function mountReadMarkdown(
           }
         }
         applyWikiLinksState(wikiLinks, resolved, event.data.complete === true);
+        const supersedesResolved = new Set<string>();
+        if (Array.isArray(event.data.supersedesResolved)) {
+          for (const item of event.data.supersedesResolved) {
+            if (typeof item === "string") supersedesResolved.add(item);
+          }
+        }
+        for (const slot of supersedesSlots) {
+          fillSupersedesSlot(slot, supersedesResolved.has(slot.key));
+        }
         return;
       }
       if (event.data?.atom === "wiki-link-focus") {
@@ -811,8 +881,10 @@ export function mountReadMarkdown(
         }
       }
     };
-    win.addEventListener("message", onParentMessage);
-    if (wikiLinks.length > 0) {
+    if (typeof win.addEventListener === "function") {
+      win.addEventListener("message", onParentMessage);
+    }
+    if (wikiLinks.length > 0 || hasSupersedes) {
       try {
         win.parent?.postMessage({ atom: "wiki-links-wanted" }, parentOrigin);
       } catch {
@@ -954,6 +1026,21 @@ export function mountReadMarkdown(
         }
         return;
       }
+      const supersedesBtn = targetEl?.closest("button.md-prop-note-link") as HTMLButtonElement | null;
+      if (supersedesBtn !== null && propsSection !== null && propsSection.contains(supersedesBtn)) {
+        const key = supersedesBtn.dataset.supersedesKey ?? "";
+        if (key === "") return;
+        event.preventDefault();
+        closeLinkBar(false);
+        if (parentOrigin !== null) {
+          try {
+            win?.parent?.postMessage({ atom: "supersedes-press", key }, parentOrigin);
+          } catch {
+            // ignore cross-frame post failure
+          }
+        }
+        return;
+      }
     }
     const link = targetEl?.closest("a") as HTMLAnchorElement | null;
     if (link === null || !root.contains(link)) return;
@@ -1003,7 +1090,9 @@ export function mountReadMarkdown(
       root.removeEventListener("click", handleRootLinkEvent);
       root.removeEventListener("auxclick", handleRootLinkEvent);
       if (onParentMessage !== null && win !== null) {
-        win.removeEventListener("message", onParentMessage);
+        if (typeof win.removeEventListener === "function") {
+          win.removeEventListener("message", onParentMessage);
+        }
         onParentMessage = null;
       }
       lastPressedWikiLink = null;

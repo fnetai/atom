@@ -72,6 +72,7 @@ import { AgentIcon } from "../../src/shell/ui/agent-icon";
 import { KeyValue } from "../../src/shell/ui/key-value";
 import { sideBar } from "../../src/shell/ui/layout";
 import { ListDetail } from "../../src/shell/ui/list-detail";
+import { NoteLink } from "../../src/shell/ui/note-link";
 import { TextDiff } from "../../src/shell/ui/text-diff";
 import { SegmentedControl } from "../../src/shell/ui/segmented";
 import { SelectionBar } from "../../src/shell/ui/selection-bar";
@@ -91,7 +92,7 @@ interface Specimen {
 }
 
 const PART_GROUPS = [
-  { label: "Press", parts: ["Button", "IconButton", "MoreButton", "TagChip"] },
+  { label: "Press", parts: ["Button", "IconButton", "MoreButton", "TagChip", "NoteLink"] },
   { label: "Rows", parts: ["List", "Row", "KeyValue", "VirtualList", "Icons", "Chevron", "Avatar"] },
   { label: "Fields", parts: ["Field", "Toggle", "RadioGroup", "PickerField", "SegmentedControl"] },
   {
@@ -113,6 +114,7 @@ const SUPPORTS_FOCUS: Record<PartName, SupportsFocusAnswer> = {
   IconButton: "does not apply",
   MoreButton: "does not apply",
   TagChip: "does not apply",
+  NoteLink: "does not apply",
   List: "does not apply",
   Row: "does not apply",
   KeyValue: "does not apply",
@@ -866,6 +868,26 @@ const SPECIMENS: readonly Specimen[] = [
     render: () => (
       <div class="parts-row">
         <TagChip tag="annual-boiler-maintenance-2027" onPress={noop}>annual-boiler-maintenance-2027</TagChip>
+      </div>
+    ),
+  },
+  {
+    id: "note-link/default",
+    part: "NoteLink",
+    state: "default",
+    render: () => (
+      <div class="parts-row">
+        <NoteLink onClick={noop}>Old heater notes</NoteLink>
+      </div>
+    ),
+  },
+  {
+    id: "note-link/long",
+    part: "NoteLink",
+    state: "long",
+    render: () => (
+      <div class="parts-row">
+        <NoteLink onClick={noop}>Annual boiler maintenance and radiator balance plan 2027</NoteLink>
       </div>
     ),
   },

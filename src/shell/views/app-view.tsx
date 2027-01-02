@@ -13,6 +13,7 @@ import { openIn, openingWaitingAtom, openingWaitingBack } from "../opening";
 import { adoptPendingEditOrigin, frameLeft, hasPendingEditFocus, openFind, type Opened } from "../state";
 import { Banner, Button, IconButton, InfoIcon, LiveBanner, TopBar, Waiting } from "../ui/components";
 import { DraftBar } from "../ui/draft-bar";
+import { SupersededStrip } from "../superseded";
 import { columns } from "../ui/layout";
 import { asWords } from "../wording";
 import { WikiLinkSlot } from "./wiki-link-slot";
@@ -141,6 +142,7 @@ export function AppView({ opened: open }: { opened: Opened }) {
       {!waiting && showDraftNotice && can_edit !== true ? (
         <DraftBar message="You have a draft that is not saved" />
       ) : null}
+      <SupersededStrip atomId={atom.id} active={!waiting && mode === "read" && !left && atom.type === "atom.file.markdown"} />
       {!waiting && !isBuiltin ? (
         <p class="band-note">{`${app.scope} ${app.version} · in “${nameOrUntitled(atom.name)}” · avioos never asks you to sign in inside an app`}</p>
       ) : null}

@@ -183,7 +183,13 @@ async function installLinksSpy(p: Page): Promise<void> {
       const orig = window.fetch.bind(window);
       window.fetch = async (input, init) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-        if (url.includes("/links?kind=link")) {
+        const path = url.split("?", 1)[0];
+        const isLinksRead =
+          path.includes("/api/v1/atoms/") &&
+          path.endsWith("/links") &&
+          !url.includes("kind=quote") &&
+          !url.includes("kind=supersedes");
+        if (isLinksRead) {
           window.__wlLinksReqs.push(url);
           const ov = sessionStorage.getItem("__wlOverride");
           if (ov === "503") {

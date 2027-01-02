@@ -7,7 +7,7 @@
 
 import { go } from "./address";
 import { api, currentGuard } from "./api";
-import { clearWikiLinkFrame, handleWikiLinkPress, handleWikiLinksWanted, markWikiLinkFrameDelivered, startWikiLinksForFrame } from "./frame-wiki-links";
+import { clearWikiLinkFrame, handleSupersedesPress, handleWikiLinkPress, handleWikiLinksWanted, markWikiLinkFrameDelivered, startWikiLinksForFrame } from "./frame-wiki-links";
 import { RETIRE_MS } from "./opening-load";
 import { onPanesChanged } from "./panes";
 import { prefsLoaded, setShowProperties, showProperties } from "./prefs";
@@ -420,6 +420,19 @@ function onWindowMessage(event: MessageEvent): void {
     }
     return;
   }
+  if (event.data?.atom === "supersedes-press") {
+    if (
+      entry === shown &&
+      entry.builtin &&
+      entry.delivered &&
+      entry.loads === 1 &&
+      entry.mode === "read" &&
+      entry.atomType === "atom.file.markdown"
+    ) {
+      handleSupersedesPress(entry.frame, event.data.key);
+    }
+    return;
+  }
   if (event.data?.atom === "tag-press") {
     if (
       entry === shown &&
@@ -671,7 +684,7 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
       postState: state => {
         if (shown !== null && shown.frame === frame && shown.builtin && shown.delivered && shown.loads === 1) {
           try {
-            shown.el.contentWindow?.postMessage({ atom: "wiki-links", resolved: state.resolved, complete: state.complete }, "*");
+            shown.el.contentWindow?.postMessage({ atom: "wiki-links", resolved: state.resolved, supersedesResolved: state.supersedesResolved, complete: state.complete }, "*");
           } catch {
             // ignore cross-frame post failure
           }
@@ -942,6 +955,28 @@ export function focusShownTag(): void {
     } catch {
       // ignore cross-frame post failure
     }
+  }
+}
+
+/** Nudges scroll offset inside the active Markdown reader when a Read-mode strip appears above it. */
+export function compensateShownReadScroll(delta: number): void {
+  if (!Number.isFinite(delta) || delta <= 0 || delta > 200) return;
+  if (
+    shown === null ||
+    !shown.builtin ||
+    !shown.delivered ||
+    shown.loads !== 1 ||
+    shown.mode !== "read" ||
+    shown.atomType !== "atom.file.markdown" ||
+    !shown.el.isConnected
+  ) {
+    return;
+  }
+  syncGeometry(shown);
+  try {
+    shown.el.contentWindow?.postMessage({ atom: "compensate-scroll", delta }, "*");
+  } catch {
+    // ignore cross-frame post failure
   }
 }
 

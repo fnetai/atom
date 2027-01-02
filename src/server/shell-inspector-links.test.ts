@@ -133,15 +133,17 @@ async function installFetchPatch(p: Page): Promise<void> {
     window.__linksMode = { kind: "live", reqs: [], done: 0 };
     window.fetch = async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      // Ignore the Markdown reader frame's own \`?kind=link\` lookup so this spy counts Inspector Info requests only.
+      // Ignore the Markdown reader frame's own lookup and SupersededStrip's limit=1 fetch so this spy counts Inspector Info's 4 slots only.
       if (/[?&]kind=link(?:&|$)/.test(url)) return window.__origLinksFetch(input, init);
+      if (/[?&]kind=supersedes&limit=1(?:&|$)/.test(url)) return window.__origLinksFetch(input, init);
       const m = url.match(/\\/api\\/v1\\/atoms\\/([^/]+)\\/(links|backlinks|related)(?:\\?.*)?$/);
       if (m) {
+        const op = m[2] === "backlinks" && /[?&]kind=supersedes(?:&|$)/.test(url) ? "replacedBy" : m[2];
         const mode = window.__linksMode;
-        mode.reqs.push({ id: decodeURIComponent(m[1]), op: m[2], url, at: performance.now() });
+        mode.reqs.push({ id: decodeURIComponent(m[1]), op, url, at: performance.now() });
         try {
           if (mode.kind === "delay") {
-            const ms = mode.delays?.[m[2]] ?? 0;
+            const ms = mode.delays?.[op] ?? mode.delays?.[m[2]] ?? 0;
             if (ms > 0) {
               await new Promise((resolve, reject) => {
                 const end = performance.now() + ms;
@@ -159,8 +161,8 @@ async function installFetchPatch(p: Page): Promise<void> {
             }
           } else if (mode.kind === "status-count") {
             mode.counts = mode.counts ?? {};
-            mode.counts[m[2]] = (mode.counts[m[2]] ?? 0) + 1;
-            if (mode.counts[m[2]] <= (mode.failFirst ?? 1)) {
+            mode.counts[op] = (mode.counts[op] ?? 0) + 1;
+            if (mode.counts[op] <= (mode.failFirst ?? 1)) {
               return new Response(JSON.stringify({ error: "search.too_many", wait: 0 }), {
                 status: mode.status ?? 429,
                 headers: { "content-type": "application/json", "Retry-After": mode.retryAfter ?? "0" },
@@ -178,7 +180,7 @@ async function installFetchPatch(p: Page): Promise<void> {
               }, { once: true });
             });
           } else if (mode.kind === "status-op") {
-            if (m[2] === mode.op) {
+            if (op === mode.op) {
               return new Response(JSON.stringify({ error: "permission.denied" }), {
                 status: mode.status ?? 403,
                 headers: { "content-type": "application/json" },
@@ -196,7 +198,7 @@ async function installFetchPatch(p: Page): Promise<void> {
               headers: { "content-type": "application/json" },
             });
           } else if (mode.kind === "custom-fixture") {
-            const body = mode.responses?.[m[2]];
+            const body = mode.responses?.[op] ?? (op === "replacedBy" ? { backlinks: [], more: false } : undefined);
             if (body !== undefined) {
               return new Response(JSON.stringify(body), {
                 status: 200,
@@ -408,7 +410,13 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
     // First 429 retries silently once and renders all 3 sections with zero Try again.
     expect(await p.until(`document.querySelectorAll(".inspector-links section").length === 3`, 5000)).toBe(true);
     expect(await p.evaluate<boolean>(`document.querySelector(".inspector-links .links-status-row") === null`)).toBe(true);
-    expect(await p.evaluate<number>(`window.__linksMode.reqs.length`)).toBe(6);
+    // Each of the 4 Inspector slots retries once (reader frame also hits unfiltered `/links`).
+    expect(await p.evaluate<{ replacedBy: number; backlinks: number; related: number; links: number }>(`(() => {
+      const c = { replacedBy: 0, backlinks: 0, related: 0, links: 0 };
+      for (const r of window.__linksMode.reqs) if (r.op in c) c[r.op]++;
+      return c;
+    })()`)).toMatchObject({ replacedBy: 2, backlinks: 2, related: 2 });
+    expect(await p.evaluate<number>(`window.__linksMode.reqs.filter(r => r.op === "links").length`)).toBeGreaterThanOrEqual(2);
 
     // Double 429 shows quiet "Could not load links." + "Try again", zero failure banner, then recovers.
     await p.evaluate(`window.__linksMode = { kind: "status-count", status: 429, failFirst: 2, retryAfter: "0", counts: {}, reqs: [] }`);
@@ -557,7 +565,7 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
     await installFetchPatch(p);
     await resetFetchMode(p);
     await ensureInfoOpen(p);
-    expect(await p.until(`window.__linksMode.done === 3`, 5000)).toBe(true);
+    expect(await p.until(`window.__linksMode.done === 4`, 5000)).toBe(true);
     await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
     expect(await p.evaluate<boolean>(`document.querySelector(".inspector-links") === null`)).toBe(true);
     await saveShot(p, "desktop-light-none.png");
@@ -628,10 +636,10 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
       expect(res.status).toBe(200);
     };
 
-    // 1. Hold all 3 refresh answers while saving the note: rows and focus stay throughout.
+    // 1. Hold all refresh answers while saving the note: rows and focus stay throughout.
     await p.evaluate(`window.__linksMode = { kind: "hold", release: false, reqs: [], done: 0 }`);
     await saveHub("held-1");
-    expect(await p.until(`window.__linksMode.reqs.length === 3`, 5000)).toBe(true);
+    expect(await p.until(`new Set(window.__linksMode.reqs.map(r => r.op)).size === 4`, 5000)).toBe(true);
     // timer-wait: confirm held refresh does not clear sections or drop row focus
     await Bun.sleep(150);
     const duringHold = await p.evaluate<{ headings: number; stillFocused: boolean; title: string | null }>(`(() => {
@@ -646,7 +654,7 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
 
     // Release and confirm everything stays intact with focus preserved.
     await p.evaluate(`window.__linksMode.release = true`);
-    expect(await p.until(`window.__linksMode.done === 3`, 5000)).toBe(true);
+    expect(await p.until(`window.__linksMode.done === window.__linksMode.reqs.length && new Set(window.__linksMode.reqs.map(r => r.op)).size === 4`, 5000)).toBe(true);
     await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
     const afterRelease = await p.evaluate<{ headings: number; stillFocused: boolean; title: string | null }>(`(() => {
       const el = document.activeElement;
@@ -661,8 +669,8 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
     // 2. Refresh returns 503: last good rows stay and NO error / Try again line appears.
     await p.evaluate(`window.__linksMode = { kind: "status", status: 503, reqs: [], done: 0 }`);
     await saveHub("err-503");
-    expect(await p.until(`window.__linksMode.reqs.length === 3`, 5000)).toBe(true);
-    expect(await p.until(`window.__linksMode.done === 3`, 5000)).toBe(true);
+    expect(await p.until(`new Set(window.__linksMode.reqs.map(r => r.op)).size === 4`, 5000)).toBe(true);
+    expect(await p.until(`window.__linksMode.done === window.__linksMode.reqs.length`, 5000)).toBe(true);
     // timer-wait: confirm failed 503 refresh does not show error or clear rows
     await Bun.sleep(100);
     expect(await readHeadings(p)).toEqual(["Links to", "Linked from", "Related"]);
@@ -671,7 +679,7 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
     // 3. Refresh returns 403 for backlinks: calm answer empties "Linked from" cleanly.
     await p.evaluate(`window.__linksMode = { kind: "status-op", op: "backlinks", status: 403, reqs: [], done: 0 }`);
     await saveHub("perm-403");
-    expect(await p.until(`window.__linksMode.reqs.length === 3`, 5000)).toBe(true);
+    expect(await p.until(`new Set(window.__linksMode.reqs.map(r => r.op)).size === 4`, 5000)).toBe(true);
     expect(await p.until(`document.querySelectorAll(".inspector-links section").length === 2`, 5000)).toBe(true);
     expect(await readHeadings(p)).toEqual(["Links to", "Related"]);
     expect(await p.evaluate<boolean>(`document.querySelector(".inspector-links .links-status-row") === null`)).toBe(true);
@@ -691,7 +699,7 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
     expect(await clickWhen(p, `document.querySelector('.atoms-list-row')`)).toBe(true);
     const openedAt = await p.evaluate<number>(`performance.now()`);
     await ensureInfoOpen(p);
-    expect(await p.until(`window.__linksMode.reqs.length === 3 && window.__linksMode.done === 3`, 5000)).toBe(true);
+    expect(await p.until(`window.__linksMode.reqs.length === 4 && window.__linksMode.done === 4`, 5000)).toBe(true);
     const firstReqAt = await p.evaluate<number>(`window.__linksMode.reqs[0].at`);
     expect(firstReqAt - openedAt).toBeLessThan(350);
 
@@ -713,14 +721,14 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
     expect(maxGapMs).toBeLessThan(350);
 
     expect(await p.evaluate<number>(`window.__linksMode.reqs.length`)).toBe(0);
-    expect(await p.until(`window.__linksMode.reqs.length === 3 && window.__linksMode.done === 3`, 2000)).toBe(true);
+    expect(await p.until(`window.__linksMode.reqs.length === 4 && window.__linksMode.done === 4`, 2000)).toBe(true);
     const uniqueIds = await p.evaluate<string[]>(`[...new Set(window.__linksMode.reqs.map(r => r.id))]`);
     expect(uniqueIds).toEqual([ids.listNotes[10]!]);
 
     // Remounting for another note 120 ms after closing Info (> 50 ms, < 350 ms) must still debounce.
     await p.evaluate(`window.__linksMode.reqs = []; window.__linksMode.done = 0;`);
     expect(await clickWhen(p, `document.querySelector('.atoms-list-row')`)).toBe(true);
-    expect(await p.until(`window.__linksMode.reqs.length === 3 && window.__linksMode.done === 3`, 5000)).toBe(true);
+    expect(await p.until(`window.__linksMode.reqs.length === 4 && window.__linksMode.done === 4`, 5000)).toBe(true);
     expect(await clickWhen(p, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await p.until(`document.querySelector(".inspector") === null`, 5000)).toBe(true);
     // timer-wait: confirm remounting past the 50 ms guard does not bypass the 350 ms switch debounce
@@ -729,7 +737,7 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
     expect(await clickWhen(p, `document.querySelectorAll('.atoms-list-row')[1]`)).toBe(true);
     await ensureInfoOpen(p);
     expect(await p.evaluate<number>(`window.__linksMode.reqs.length`)).toBe(0);
-    expect(await p.until(`window.__linksMode.reqs.length === 3 && window.__linksMode.done === 3`, 2000)).toBe(true);
+    expect(await p.until(`window.__linksMode.reqs.length === 4 && window.__linksMode.done === 4`, 2000)).toBe(true);
     const slowUniqueIds = await p.evaluate<string[]>(`[...new Set(window.__linksMode.reqs.map(r => r.id))]`);
     expect(slowUniqueIds).toEqual([ids.listNotes[1]!]);
 

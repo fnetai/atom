@@ -4,18 +4,21 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, isRetryableStatus, type Answer } from "../api";
 import { onLiveNotice, scheduleRefresh } from "../live";
+import { parseRetryAfterMs } from "../retry-after";
+import { recordSupersededFromBacklinks } from "../superseded";
 import {
   cloneBatch,
   emptyBatch,
   LINK_ENDPOINTS,
   LOADING_HINT_MS,
-  parseRetryAfterMs,
   PREVIEW_COUNT,
   REQUEST_TIMEOUT_MS,
   SLOT_KEYS,
   SWITCH_DEBOUNCE_MS,
+  type BacklinkRow,
   type ExpandedState,
   type LinksBatchState,
+  type LinksSectionKey,
   type SlotKey,
 } from "./inspector-links-data";
 
@@ -115,34 +118,32 @@ function applySlotResult(batch: LinksBatchState, key: SlotKey, res: Exclude<Slot
 export interface UseInspectorLinksResult {
   view: LinksBatchState | null;
   expanded: ExpandedState;
-  pendingFocusSection: SlotKey | null;
+  pendingFocusSection: LinksSectionKey | null;
   clearPendingFocus: () => void;
   retryMissing: () => void;
-  expandSection: (key: SlotKey) => void;
-  collapseSection: (key: SlotKey) => void;
+  expandSection: (key: LinksSectionKey) => void;
+  collapseSection: (key: LinksSectionKey) => void;
+}
+
+function emptyExpanded(atomId: string): ExpandedState {
+  return { atomId, replacedBy: false, takesPlaceOf: false, links: false, backlinks: false, related: false };
 }
 
 export function useInspectorLinks(atomId: string): UseInspectorLinksResult {
   const [view, setView] = useState<LinksBatchState | null>(null);
-  const [expanded, setExpanded] = useState<ExpandedState>({
-    atomId,
-    links: false,
-    backlinks: false,
-    related: false,
-  });
+  const [expanded, setExpanded] = useState<ExpandedState>(() => emptyExpanded(atomId));
 
   const activeAtomRef = useRef(atomId);
   const genRef = useRef(0);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const controllersRef = useRef<Partial<Record<SlotKey, AbortController>>>({});
-  const expandControllersRef = useRef<Partial<Record<"backlinks" | "related", AbortController>>>({});
+  const expandControllersRef = useRef<Partial<Record<"replacedBy" | "backlinks" | "related", AbortController>>>({});
   const batchRef = useRef<LinksBatchState | null>(null);
-  const pendingFocusRef = useRef<{ atomId: string; section: SlotKey } | null>(null);
+  const pendingFocusRef = useRef<{ atomId: string; section: LinksSectionKey } | null>(null);
 
   activeAtomRef.current = atomId;
-  const curExpanded: ExpandedState =
-    expanded.atomId === atomId ? expanded : { atomId, links: false, backlinks: false, related: false };
+  const curExpanded: ExpandedState = expanded.atomId === atomId ? expanded : emptyExpanded(atomId);
   const expandedRef = useRef(curExpanded);
   expandedRef.current = curExpanded;
 
@@ -168,7 +169,7 @@ export function useInspectorLinks(atomId: string): UseInspectorLinksResult {
   };
 
   const abortExpands = () => {
-    for (const key of ["backlinks", "related"] as const) {
+    for (const key of ["replacedBy", "backlinks", "related"] as const) {
       expandControllersRef.current[key]?.abort();
       delete expandControllersRef.current[key];
     }
@@ -224,6 +225,11 @@ export function useInspectorLinks(atomId: string): UseInspectorLinksResult {
         if (cur === null || cur.atomId !== targetId) return;
         delete controllersRef.current[key];
         applySlotResult(cur, key, res);
+        // Only the dedicated `backlinks?kind=supersedes` response may write the strip cache, because
+        // unfiltered `/backlinks` keeps one row per note by strongest kind (`link > quote > supersedes`).
+        if (key === "replacedBy" && res.kind === "ok") {
+          recordSupersededFromBacklinks(targetId, res.items as BacklinkRow[]);
+        }
         const stillPending = SLOT_KEYS.some(k => cur[k].status === "pending");
         if (!stillPending) {
           clearLoadingTimer();
@@ -291,9 +297,14 @@ export function useInspectorLinks(atomId: string): UseInspectorLinksResult {
     fetchSlots(atomId, missing, { fresh: false, preserveExpanded: true });
   };
 
-  const expandSection = (key: SlotKey) => {
+  const expandSection = (key: LinksSectionKey) => {
     const b = batchRef.current;
     if (b === null || b.atomId !== atomId) return;
+    if (key === "takesPlaceOf") {
+      pendingFocusRef.current = { atomId, section: key };
+      setExpanded({ ...curExpanded, atomId, takesPlaceOf: true });
+      return;
+    }
     const slot = b[key];
     if (key === "links" || slot.loadedAll || (!slot.more && slot.items.length <= PREVIEW_COUNT)) {
       pendingFocusRef.current = { atomId, section: key };
@@ -317,11 +328,14 @@ export function useInspectorLinks(atomId: string): UseInspectorLinksResult {
       target.expandPending = false;
       if (res.kind === "ok") {
         applySlotResult(cur, key, res);
+        if (key === "replacedBy") {
+          recordSupersededFromBacklinks(atomId, res.items as BacklinkRow[]);
+        }
         target.expandFailed = false;
         pendingFocusRef.current = { atomId, section: key };
         commitBatch(cur);
         setExpanded(prev => {
-          const base = prev.atomId === atomId ? prev : { atomId, links: false, backlinks: false, related: false };
+          const base = prev.atomId === atomId ? prev : emptyExpanded(atomId);
           return { ...base, atomId, [key]: true };
         });
       } else {
@@ -331,7 +345,7 @@ export function useInspectorLinks(atomId: string): UseInspectorLinksResult {
     });
   };
 
-  const collapseSection = (key: SlotKey) => {
+  const collapseSection = (key: LinksSectionKey) => {
     pendingFocusRef.current = null;
     setExpanded({ ...curExpanded, atomId, [key]: false });
   };

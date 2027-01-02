@@ -34,6 +34,7 @@ import { Banner, Button, Chevron, Pane, Waiting } from "../ui/components";
 import { ChevronDownIcon, ChevronUpIcon } from "../ui/icons";
 import { Empty } from "../ui/empty-view";
 import { DraftBar } from "../ui/draft-bar";
+import { SupersededStrip } from "../superseded";
 import { Split } from "../ui/split";
 import { asWords } from "../wording";
 import { saidWhen } from "../when";
@@ -312,6 +313,7 @@ export function AtomsContent({
           action={{ label: "Show", disabled: busy, onClick: () => void openContentMode(atom, "read") }}
         />
       ) : null}
+      <SupersededStrip atomId={atom.id} active={open !== null && open.mode === "read" && !left && atom.type === "atom.file.markdown"} />
       {open !== null && !isBuiltin ? (
         <p class="band-note">
           {`${open.app.scope} ${open.app.version} · in “`}

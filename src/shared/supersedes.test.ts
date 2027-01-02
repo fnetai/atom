@@ -6,6 +6,7 @@ import {
   parseSupersedesTarget,
   sameSupersedesTargets,
   SUPERSEDES_MAX_PER_ATOM,
+  supersedesDisplayText,
   supersedesKeyOf,
 } from "./supersedes";
 
@@ -63,6 +64,19 @@ describe("GR10 shared supersedes target normalizer", () => {
     expect(supersedesKeyOf("[[İstanbul Planı|Eski]]")).toBe("istanbul plani");
     // Only wholly wrapped values are unwrapped; partial brackets stay literal.
     expect(parseSupersedesTarget("[[A]] and [[B]]")?.target).toBe("[[A]] and [[B]]");
+  });
+
+  test("supersedesDisplayText unwraps wholly wrapped resolved values to match inline wiki-link text", () => {
+    expect(supersedesDisplayText("[[Old heater notes]]")).toBe("Old heater notes");
+    expect(supersedesDisplayText("  [[Target|Shown text]]  ")).toBe("Shown text");
+    expect(supersedesDisplayText("[[Target\\|Shown]]")).toBe("Shown");
+    expect(supersedesDisplayText("[[Plan#Goals]]")).toBe("Plan#Goals");
+    expect(supersedesDisplayText("[[Plan#Goals|Goals]]")).toBe("Goals");
+    expect(supersedesDisplayText("[[Target|]]")).toBe("Target");
+    expect(supersedesDisplayText("[[Target|   ]]")).toBe("Target");
+    expect(supersedesDisplayText("Plain title")).toBe("Plain title");
+    expect(supersedesDisplayText("[[A]] and [[B]]")).toBe("[[A]] and [[B]]");
+    expect(supersedesDisplayText("[[#heading]]")).toBe("[[#heading]]");
   });
 
   test("rejects empty, invalid, control, scheme, empty-step, lone-surrogate, and over-255B values", () => {

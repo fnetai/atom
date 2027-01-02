@@ -482,6 +482,54 @@ const MARKDOWN_CSS = `
   overflow-wrap: anywhere;
 }
 
+.md-prop-supersedes-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1.5rem;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .md-prop-supersedes-list {
+    gap: 0.25rem;
+  }
+}
+
+.md-prop-note-link {
+  position: relative;
+  appearance: none;
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-align: start;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.md-prop-note-link::after {
+  content: "";
+  position: absolute;
+  inset-block: -0.6875rem;
+  inset-inline: -0.25rem;
+}
+
+.md-prop-note-link:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: var(--hairline);
+  border-radius: var(--radius-control);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .md-prop-note-link::after {
+    content: none;
+  }
+}
+
 .md-props-more,
 .md-prop-more {
   margin-top: 0.25rem;
@@ -818,6 +866,15 @@ const MARKDOWN_CSS = `
   }
 
   .md-prop-tag-chip:focus-visible {
+    outline: var(--focus-ring) solid Highlight;
+    outline-offset: var(--hairline);
+  }
+
+  .md-prop-note-link {
+    color: LinkText;
+  }
+
+  .md-prop-note-link:focus-visible {
     outline: var(--focus-ring) solid Highlight;
     outline-offset: var(--hairline);
   }

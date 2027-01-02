@@ -1,11 +1,13 @@
 // UX7: shared status strip shown above a view or frame with a sentence and at most one action.
 // Zero domain imports: knows no file and no draft.
 
+import type { ComponentChildren } from "preact";
+
 export function DraftBar({
   message,
   action,
 }: {
-  message: string;
+  message: ComponentChildren;
   action?: { label: string; disabled?: boolean; onClick: () => void };
 }) {
   return (

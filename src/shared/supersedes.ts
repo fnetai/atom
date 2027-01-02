@@ -32,11 +32,29 @@ export interface ParsedSupersedesTarget {
   readonly isPath: boolean;
 }
 
-/** Splits a wiki-link body on its first `|` separator (mirroring `src/kernel/links.ts`). */
-function splitWikiAlias(raw: string): string {
+/** Splits a wholly wrapped wiki-link body on its first `|` separator (mirroring `apps/editor/wiki-links.ts`). */
+function splitWikiAlias(raw: string): { targetPart: string; alias: string | null } {
   const pipe = raw.indexOf("|");
-  if (pipe < 0) return raw;
-  return pipe > 0 && raw.charCodeAt(pipe - 1) === 92 ? raw.slice(0, pipe - 1) : raw.slice(0, pipe);
+  if (pipe < 0) return { targetPart: raw, alias: null };
+  const escaped = pipe > 0 && raw.charCodeAt(pipe - 1) === 92;
+  return {
+    targetPart: escaped ? raw.slice(0, pipe - 1) : raw.slice(0, pipe),
+    alias: raw.slice(pipe + 1),
+  };
+}
+
+/**
+ * Unwraps a wholly wrapped `[[...]]` target using the wiki-link rule.
+ * Returns `null` when the body is empty or starts with `#` or `//`.
+ */
+function unwrapWikiSupersedes(inner: string): { target: string; rawTargetPart: string; alias: string | null } | null {
+  const { targetPart, alias } = splitWikiAlias(inner);
+  let rawTargetPart = targetPart.trim();
+  if (rawTargetPart.endsWith("\\")) rawTargetPart = rawTargetPart.slice(0, -1).trim();
+  if (rawTargetPart.length === 0 || rawTargetPart.startsWith("#") || rawTargetPart.startsWith("//")) return null;
+  const hash = rawTargetPart.indexOf("#");
+  const target = hash >= 0 ? rawTargetPart.slice(0, hash).trim() : rawTargetPart;
+  return { target, rawTargetPart, alias };
 }
 
 /** Rejects empty path steps (`a//b`, `plans/`, `/a/`, `/`). Leading `/a/b` is kept as `isPath: true` so GR2 leaves it unresolved. */
@@ -68,11 +86,9 @@ export function parseSupersedesTarget(raw: unknown): ParsedSupersedesTarget | nu
   if (target.startsWith("[[") && target.endsWith("]]") && target.length > 4) {
     const inner = target.slice(2, -2);
     if (!inner.includes("[[") && !inner.includes("]]")) {
-      target = splitWikiAlias(inner).trim();
-      if (target.endsWith("\\")) target = target.slice(0, -1).trim();
-      if (target.length === 0 || target.startsWith("#") || target.startsWith("//")) return null;
-      const hash = target.indexOf("#");
-      if (hash >= 0) target = target.slice(0, hash).trim();
+      const unwrapped = unwrapWikiSupersedes(inner);
+      if (unwrapped === null) return null;
+      target = unwrapped.target;
     }
   }
 
@@ -85,6 +101,27 @@ export function parseSupersedesTarget(raw: unknown): ParsedSupersedesTarget | nu
   const key = fold(target);
   if (key.length === 0 || utf8.encode(key).byteLength > SUPERSEDES_KEY_MAX_BYTES) return null;
   return { key, target, isPath };
+}
+
+/**
+ * Display label for a resolved `supersedes:` head link.
+ * For a wholly wrapped `[[...]]` value, matches inline wiki-link display text:
+ * the trimmed alias when present and non-empty, otherwise the target as written
+ * (with `#section` kept and trailing `\` removed). Unwrapped values stay as written.
+ */
+export function supersedesDisplayText(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("[[") && trimmed.endsWith("]]") && trimmed.length > 4) {
+    const inner = trimmed.slice(2, -2);
+    if (!inner.includes("[[") && !inner.includes("]]")) {
+      const unwrapped = unwrapWikiSupersedes(inner);
+      if (unwrapped !== null) {
+        const trimmedAlias = unwrapped.alias !== null ? unwrapped.alias.trim() : "";
+        return trimmedAlias.length > 0 ? trimmedAlias : unwrapped.rawTargetPart;
+      }
+    }
+  }
+  return raw;
 }
 
 /**

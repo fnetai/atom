@@ -1,0 +1,44 @@
+/* UX7, GR10: shared inline pressable note-link button (tokens only, 44 pt hit target on touch). */
+.note-link {
+  position: relative;
+  appearance: none;
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 0.125rem;
+  text-align: start;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.note-link::after {
+  content: "";
+  position: absolute;
+  inset-block: -0.6875rem;
+  inset-inline: -0.25rem;
+}
+
+.note-link:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: var(--hairline);
+  border-radius: var(--radius-control);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .note-link::after {
+    content: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .note-link {
+    color: LinkText;
+  }
+  .note-link:focus-visible {
+    outline-color: Highlight;
+  }
+}

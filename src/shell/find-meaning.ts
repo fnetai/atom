@@ -15,6 +15,7 @@ export interface QueryPassageHit {
   text: string;
   sure: MeaningSure;
   found_by: MeaningFoundBy;
+  superseded?: boolean;
 }
 
 export interface QueryAnswerShape {

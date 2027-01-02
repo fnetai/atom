@@ -8,7 +8,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { go } from "../address";
 import { endFocusGone } from "../address-routes";
 import { plainShown } from "../announce";
-import { api } from "../api";
+import { api, type Answer } from "../api";
+import { parseRetryAfterMs } from "../retry-after";
 import { askBadge } from "../asks";
 import { atomCommands } from "../commands/atom";
 import { avioosCommands, STOP_ALL_TITLE, stopAllDetail } from "../commands/avioos";
@@ -63,6 +64,7 @@ interface TagNoteRow {
   path: string[];
   names: string[];
   updated_at: string;
+  superseded?: boolean;
 }
 
 interface SelectedTagState {
@@ -75,9 +77,30 @@ interface SelectedTagState {
 const TAG_MORE_NOTE = "There are more tags. Type to narrow the list.";
 const TAG_COMMON_NOTE = "Used on most notes here, so it does not link notes automatically.";
 const TAG_NOTES_MORE_NOTE = "More notes have this tag.";
+const SUPERSEDED_DETAIL = "A newer note takes its place";
 const TAG_QUERY_FORBIDDEN_RE =
   /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]|[\u{E0000}-\u{E007F}]/u;
 const tagUtf8 = new TextEncoder();
+
+async function apiTagWith429Retry<T>(url: string, signal: AbortSignal): Promise<Answer<T>> {
+  const first = await api<T>(url, { signal });
+  if (first.aborted || signal.aborted || first.status !== 429) return first;
+  const waitMs = parseRetryAfterMs(first.retryAfter, (first.data as { wait?: unknown } | null)?.wait);
+  const ok = await new Promise<boolean>(resolve => {
+    if (signal.aborted) return resolve(false);
+    const onAbort = () => {
+      clearTimeout(t);
+      resolve(false);
+    };
+    const t = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, waitMs);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  if (!ok || signal.aborted) return { ok: false, status: -1, data: null, aborted: true };
+  return api<T>(url, { signal });
+}
 
 interface SearchAtom {
   id: string;
@@ -91,6 +114,7 @@ interface SearchAtom {
   passage?: string;
   heading?: string;
   heading_matched?: [number, number][];
+  superseded?: boolean;
 }
 
 type FindGroup =
@@ -502,7 +526,7 @@ export function Find() {
       controller = ac;
       if (targetTag !== null) {
         const url = `/api/v1/tags/notes?tag=${encodeURIComponent(targetTag)}&limit=50`;
-        void api<{ tag: string; notes: TagNoteRow[]; more: boolean; common?: boolean }>(url, { signal: ac.signal }).then(res => {
+        void apiTagWith429Retry<{ tag: string; notes: TagNoteRow[]; more: boolean; common?: boolean }>(url, ac.signal).then(res => {
           if (gone || ac.signal.aborted || res.aborted || me.value === null || me.value.id !== who) return;
           setTagBusy(false);
           setTagLoadedFor(loadKey);
@@ -527,7 +551,7 @@ export function Find() {
           tagInput === ""
             ? "/api/v1/tags?limit=50"
             : `/api/v1/tags?prefix=${encodeURIComponent(tagInput)}&limit=50`;
-        void api<{ tags: TagCountRow[]; more: boolean }>(url, { signal: ac.signal }).then(res => {
+        void apiTagWith429Retry<{ tags: TagCountRow[]; more: boolean }>(url, ac.signal).then(res => {
           if (gone || ac.signal.aborted || res.aborted || me.value === null || me.value.id !== who) return;
           setTagBusy(false);
           setTagLoadedFor(loadKey);
@@ -795,30 +819,41 @@ export function Find() {
   // - Empty box: Places, Actions (Stop all agents), Apps
   // - `>` prefix: wait until commandsLoaded before showing any groups or choosing anything
   // - Words typed: Places, Commands, Apps, Atoms (or focused folder + Everywhere else)
+  const noteRowDetail = (
+    row: { id: string; name: string; type: string; superseded?: boolean },
+    wayText: ComponentChildren | null,
+    when?: string | null,
+  ): ComponentChildren => {
+    const lead =
+      row.superseded === true
+        ? SUPERSEDED_DETAIL
+        : kindLabelOf({ id: row.id, name: row.name, type: row.type });
+    return (
+      <>
+        {lead}
+        {wayText ? (
+          <>
+            {" · "}
+            {wayText}
+          </>
+        ) : null}
+        {when ? ` · ${when}` : null}
+      </>
+    );
+  };
+
   const items: FindItem[] = [];
   if (tagMode) {
     if (selectedTag !== null) {
       if (tagSettled) {
         for (const note of tagNotes) {
           const wayText = atomWay(note, userDirs);
-          const kindWord = kindLabelOf({ id: note.id, name: note.name, type: note.type });
           const when = saidWhen(note.updated_at);
           items.push({
             key: `tagnote:${note.id}`,
             group: "tag-notes",
             title: <bdi dir="auto">{plainShown(atomTitle(note))}</bdi>,
-            detail: (
-              <>
-                {kindWord}
-                {wayText ? (
-                  <>
-                    {" · "}
-                    {wayText}
-                  </>
-                ) : null}
-                {when ? ` · ${when}` : null}
-              </>
-            ),
+            detail: noteRowDetail(note, wayText, when),
             icon: <AtomKindIcon kind={iconKindOf({ id: note.id, name: note.name, type: note.type })} />,
             focusMode: "own",
             open: () => go({ place: "atoms", id: note.id }),
@@ -920,7 +955,6 @@ export function Find() {
     if (trimmed !== "" && !atomsHeld) {
       const pushAtom = (atom: SearchAtom, group: "atoms" | "inside" | "everywhere") => {
         const wayText = atomWay(atom, userDirs);
-        const kindWord = kindLabelOf({ id: atom.id, name: atom.name, type: atom.type });
         const shownTitle = atomTitle(atom);
         const markTitle = (atom.found === "name" || atom.found === "near") && shownTitle === atom.name;
         const markPartialTitle = foundPartial && atom.found === "text" && Array.isArray(atom.name_matched) && atom.name_matched.length > 0 && shownTitle === atom.name;
@@ -941,15 +975,7 @@ export function Find() {
           ) : (
             <bdi dir="auto">{plainShown(shownTitle)}</bdi>
           ),
-          detail: wayText ? (
-            <>
-              {kindWord}
-              {" · "}
-              {wayText}
-            </>
-          ) : (
-            kindWord
-          ),
+          detail: noteRowDetail(atom, wayText),
           below: (
             <>
               <span class="visually-hidden">{` ${reason} `}</span>
@@ -981,22 +1007,13 @@ export function Find() {
       }
       for (const hit of meaningHits) {
         const wayText = atomWay(hit, userDirs);
-        const kindWord = kindLabelOf({ id: hit.id, name: hit.name, type: hit.type });
         const shownTitle = atomTitle(hit);
         const line = singleLinePassage(hit.text);
         items.push({
           key: `atom:${hit.id}`,
           group: "meaning",
           title: <bdi dir="auto">{plainShown(shownTitle)}</bdi>,
-          detail: wayText ? (
-            <>
-              {kindWord}
-              {" · "}
-              {wayText}
-            </>
-          ) : (
-            kindWord
-          ),
+          detail: noteRowDetail(hit, wayText),
           below: line !== "" ? <span class="find-meaning-passage"><bdi dir="auto">{plainShown(line)}</bdi></span> : undefined,
           icon: <AtomKindIcon kind={iconKindOf({ id: hit.id, name: hit.name, type: hit.type })} />,
           focusMode: "own",
