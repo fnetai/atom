@@ -49,6 +49,8 @@ const QUOTE_FINGERPRINT_SAMPLES = [
   'See "First Idea" and \u201cSecond Idea\u201d and `"Code"` and ["Link"](Other.md).',
   'Say "R&D Plan" and "İstanbul Planı" and "ab" and "a/b".',
   '| Col |\n| --- |\n| "Table Plan" |\n\nA 5" bolt and \u201cCurly After\u201d.\n\n"Ent&#38;Plan"',
+  'A 5" bolt, see "Gas bills" and "Foo"bar and "Good Pin".',
+  'See "Noise in the garden." and "Gas bills," and "Wait..." and "Why?" and "Go!"',
 ];
 
 const SUPERSEDES_FINGERPRINT_SAMPLES = [
@@ -58,7 +60,7 @@ const SUPERSEDES_FINGERPRINT_SAMPLES = [
 
 /** GR3 (d4), GR9, GR10: hash of `FOLDING` and fixed link/quote/supersedes outputs (independent of runtime version). */
 export const LINK_PARSER_FINGERPRINT = createHash("sha256")
-  .update("quotes-supersedes-v2\0")
+  .update("quotes-supersedes-v3\0")
   .update(FOLDING)
   .update("\0")
   .update(JSON.stringify(PARSER_FINGERPRINT_SAMPLES.map(s => extractLinks(s))))

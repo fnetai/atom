@@ -315,6 +315,7 @@ async function runGr9QuotesSuite(storeUrl: string) {
         id: oldIdea.id,
         name: "First idea for heating.md",
         path: [rig.aliceDir, folder.id, oldIdea.id],
+        names: [rig.aliceId, "Heating", "First idea for heating.md"],
         kind: "quote",
       },
     ]);
@@ -827,11 +828,9 @@ describe("GR9, GR10, SM16: quoted titles, supersedes, zero-oracle, and PG parity
   }, 30_000);
 
   pgTest("PostgreSQL parity: GR9 quotes, GR10 supersedes, wake, edges-pg.ts, continuation, zero-oracle, and SM16", async () => {
-    await withFreshPg(async url => {
-      await runGr9QuotesSuite(url);
-      await runGr10Sm16Suite(url);
-      await runContinuation70Suite(url);
-      await runZeroOracleSuite(url);
-    });
+    await withFreshPg(url => runGr9QuotesSuite(url));
+    await withFreshPg(url => runGr10Sm16Suite(url));
+    await withFreshPg(url => runContinuation70Suite(url));
+    await withFreshPg(url => runZeroOracleSuite(url));
   }, 120_000);
 });

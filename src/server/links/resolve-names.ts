@@ -41,6 +41,8 @@ export interface NameLinkEntry {
 export interface ResolveNameLinksOptions {
   /** Shared candidate-look budget across entries (save passes the note's budget; wake omits so each note gets `LINK_LOOKS_MAX`). */
   budget?: LinkBudget;
+  /** Optional hook invoked when an unbudgeted batch's Round-2 SQL query hits `LINK_LOOKS_MAX` (so callers can retry per note). */
+  onRound2Overflow?: (overflowIndices: readonly number[]) => void;
 }
 
 function addParentToAuthorMap(map: Map<string, Set<Id | null>>, authorKey: string, parentId: Id | null, userdirId: Id | null): void {
@@ -350,7 +352,9 @@ export async function resolveNameLinksBatch(
       const r2 = await tx.atomsByFoldedKeys(round2Keys, LINK_CLOSED_MAX + LINK_VISIBLE_MAX + 1, r2Budget);
       const r2ByKey = indexByKey(r2.rows);
       const sqlHitCap = r2.rawTotal >= r2Budget;
-      if (!(sharedBudget === undefined && sqlHitCap)) {
+      if (sharedBudget === undefined && sqlHitCap) {
+        opts?.onRound2Overflow?.(round2Indices);
+      } else {
         const visR2ByAuthor = new Map<string, Set<Id>>();
         let singleVisR2: Set<Id> | null = null;
         if (singleAuthor) {

@@ -18,6 +18,7 @@ export const QUOTE_MIN_CP = 3;
 
 const TARGET_PREFOLD_MAX = 512;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const LETTER_OR_DIGIT_RE = /[\p{L}\p{N}]/u;
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const HTML_ENTITY_RE = /&(?:#x([0-9A-Fa-f]+)|#([0-9]+)|([A-Za-z]+));/g;
 const NAMED_ENTITIES: Record<string, string> = {
@@ -56,8 +57,38 @@ function unescapeHtmlText(raw: string): string {
   });
 }
 
+function isLetterOrDigitBefore(line: string, idx: number): boolean {
+  if (idx <= 0) return false;
+  const c = line.charCodeAt(idx - 1);
+  if (c >= 0xdc00 && c <= 0xdfff && idx >= 2) {
+    const h = line.charCodeAt(idx - 2);
+    if (h >= 0xd800 && h <= 0xdbff) {
+      return LETTER_OR_DIGIT_RE.test(line.slice(idx - 2, idx));
+    }
+  }
+  return LETTER_OR_DIGIT_RE.test(line[idx - 1]!);
+}
+
+function isLetterOrDigitAfter(line: string, idx: number): boolean {
+  if (idx + 1 >= line.length) return false;
+  const c = line.charCodeAt(idx + 1);
+  if (c >= 0xd800 && c <= 0xdbff && idx + 2 < line.length) {
+    const l = line.charCodeAt(idx + 2);
+    if (l >= 0xdc00 && l <= 0xdfff) {
+      return LETTER_OR_DIGIT_RE.test(line.slice(idx + 1, idx + 3));
+    }
+  }
+  return LETTER_OR_DIGIT_RE.test(line[idx + 1]!);
+}
+
 function normalizeQuoteSpan(raw: string): ParsedQuote | null {
-  const target = raw.trim();
+  let target = raw.trim();
+  if (
+    (target.endsWith(".") && !target.endsWith("..")) ||
+    (target.endsWith(",") && !target.endsWith(",,"))
+  ) {
+    target = target.slice(0, -1).trimEnd();
+  }
   if (target.length === 0 || target.length > TARGET_PREFOLD_MAX) return null;
   if (target.includes("/") || target.includes("\n") || target.includes("\r") || CONTROL_CHAR_RE.test(target)) return null;
   if (!target.isWellFormed()) return null;
@@ -84,7 +115,21 @@ function scanQuotedRun(
     while (i < len && out.length < limit) {
       const ch = line.charCodeAt(i);
       if (ch === 0x22 /* " */ && !noMoreStraight) {
-        const close = line.indexOf('"', i + 1);
+        if (isLetterOrDigitBefore(line, i)) {
+          i++;
+          continue;
+        }
+        let close = -1;
+        let searchFrom = i + 1;
+        while (searchFrom < len) {
+          const found = line.indexOf('"', searchFrom);
+          if (found < 0) break;
+          if (!isLetterOrDigitAfter(line, found)) {
+            close = found;
+            break;
+          }
+          searchFrom = found + 1;
+        }
         if (close < 0) {
           noMoreStraight = true;
           i++;

@@ -359,7 +359,16 @@ export async function runLinkSweepSlice(
     let linksBudgetUsed = 0;
     const nameEntries: NameLinkEntry[] = [];
     const nameEntryNotes: SweepNote[] = [];
-    const nameEntryKind: ("link" | "quote" | "supersedes")[] = [];
+    const nameEntryKind: ("link" | "supersedes")[] = [];
+    const quoteEligibleByNoteId = new Map<
+      Id,
+      {
+        note: SweepNote;
+        asker: NonNullable<typeof authorInfo>["askerByAuthor"] extends Map<string, infer V> ? V : never;
+        ctx: NonNullable<typeof authorInfo>["userCtx"];
+        authorKey: string;
+      }
+    >();
     const pathJobs: {
       note: SweepNote;
       kind: "link" | "supersedes";
@@ -442,21 +451,8 @@ export async function runLinkSweepSlice(
             pathJobs.push({ note: n, kind: "supersedes", asker, ctx, links: supPaths });
           }
 
-          if (n.parsedQuotes !== null) {
-            for (const q of n.parsedQuotes) {
-              if (desiredQuotes.has(q.key)) continue;
-              if (linksBudgetUsed >= maxLinks) break;
-              linksBudgetUsed++;
-              nameEntries.push({
-                note: n.atom,
-                link: { key: q.key, target: q.target, isPath: false, kind: "wiki" },
-                asker,
-                ctx,
-                authorKey,
-              });
-              nameEntryNotes.push(n);
-              nameEntryKind.push("quote");
-            }
+          if (n.parsedQuotes !== null && n.parsedQuotes.length > 0) {
+            quoteEligibleByNoteId.set(n.atom.id, { note: n, asker, ctx, authorKey });
           }
         }
       }
@@ -470,7 +466,6 @@ export async function runLinkSweepSlice(
         const key = nameEntries[i]!.link.key;
         const toId = resolved[i]!;
         const desiredEdges = desiredEdgesByNote.get(note.atom.id)!;
-        const desiredQuotes = desiredQuotesByNote.get(note.atom.id)!;
         const desiredSup = desiredSupByNote.get(note.atom.id)!;
         const desiredPending = desiredPendingByNote.get(note.atom.id)!;
         if (kind === "link") {
@@ -479,7 +474,7 @@ export async function runLinkSweepSlice(
           } else {
             desiredPending.add(key);
           }
-        } else if (kind === "supersedes") {
+        } else {
           if (toId === note.atom.id) {
             // GR10: self-naming is ignored and must not be queued as pending.
           } else if (toId !== null && desiredSup.size < SUPERSEDES_MAX_PER_ATOM) {
@@ -487,16 +482,115 @@ export async function runLinkSweepSlice(
           } else {
             desiredPending.add(key);
           }
-        } else {
+        }
+      }
+    }
+
+    // GR9: resolve quoted titles in `batchIds` order with their own per-slice budget so links/supersedes
+    // and cross-note Round-2 candidate overflows can never silently drop quotes past the sweep cursor.
+    let quoteCutoffId: Id | null = null;
+    if (quoteEligibleByNoteId.size > 0) {
+      const maxQuotes = maxLinks;
+      const quoteEntries: NameLinkEntry[] = [];
+      const quoteEntryNoteIds: Id[] = [];
+      let quoteNotesAdded = 0;
+      const batchIndexById = new Map<Id, number>();
+      for (let idx = 0; idx < batchIds.length; idx++) batchIndexById.set(batchIds[idx]!, idx);
+
+      for (let idx = 0; idx < batchIds.length; idx++) {
+        const id = batchIds[idx]!;
+        const item = quoteEligibleByNoteId.get(id);
+        if (item === undefined) continue;
+        const desiredQuotes = desiredQuotesByNote.get(id)!;
+        const uncached = item.note.parsedQuotes!.filter(q => !desiredQuotes.has(q.key));
+        if (uncached.length === 0) continue;
+        if (quoteNotesAdded > 0 && quoteEntries.length + uncached.length > maxQuotes) {
+          quoteCutoffId = batchIds[idx - 1]!;
+          break;
+        }
+        for (const q of uncached) {
+          quoteEntries.push({
+            note: item.note.atom,
+            link: { key: q.key, target: q.target, isPath: false, kind: "wiki" },
+            asker: item.asker,
+            ctx: item.ctx,
+            authorKey: item.authorKey,
+          });
+          quoteEntryNoteIds.push(id);
+        }
+        quoteNotesAdded++;
+      }
+
+      if (quoteEntries.length > 0) {
+        let quoteOverflow: number[] = [];
+        const quoteResolved = await resolveNameLinksBatch(tx, quoteEntries, {
+          onRound2Overflow: indices => {
+            quoteOverflow = [...indices];
+          },
+        });
+
+        if (quoteOverflow.length > 0) {
+          const overflowByNote = new Map<Id, number[]>();
+          for (const entryIdx of quoteOverflow) {
+            const nid = quoteEntryNoteIds[entryIdx]!;
+            let arr = overflowByNote.get(nid);
+            if (arr === undefined) {
+              arr = [];
+              overflowByNote.set(nid, arr);
+            }
+            arr.push(entryIdx);
+          }
+          const MAX_R2_RETRIES_PER_SLICE = 4;
+          let retriesDone = 0;
+          const orderedOverflowIds = batchIds.filter(id => overflowByNote.has(id));
+          for (const nid of orderedOverflowIds) {
+            if (quoteCutoffId !== null && nid > quoteCutoffId) break;
+            const noteIdx = batchIndexById.get(nid)!;
+            if (retriesDone >= MAX_R2_RETRIES_PER_SLICE) {
+              quoteCutoffId = batchIds[noteIdx - 1]!;
+              break;
+            }
+            retriesDone++;
+            const entryIndices = overflowByNote.get(nid)!;
+            const subEntries = entryIndices.map(k => quoteEntries[k]!);
+            let subOverflow: number[] = [];
+            const subRes = await resolveNameLinksBatch(tx, subEntries, {
+              onRound2Overflow: indices => {
+                subOverflow = [...indices];
+              },
+            });
+            for (let j = 0; j < entryIndices.length; j++) {
+              quoteResolved[entryIndices[j]!] = subRes[j]!;
+            }
+            if (subOverflow.length > 0 && subEntries.length > 1) {
+              // Single note itself overflowed Round 2 (bounded by `<= QUOTE_MAX_PER_ATOM = 64`):
+              // retry each overflow quote individually and rewind after this note so slice time stays bounded.
+              for (const subIdx of subOverflow) {
+                const oneRes = await resolveNameLinksBatch(tx, [subEntries[subIdx]!]);
+                quoteResolved[entryIndices[subIdx]!] = oneRes[0]!;
+              }
+              if (noteIdx < batchIds.length - 1) {
+                quoteCutoffId = nid;
+                break;
+              }
+            }
+          }
+        }
+
+        for (let i = 0; i < quoteEntries.length; i++) {
+          const nid = quoteEntryNoteIds[i]!;
+          if (quoteCutoffId !== null && nid > quoteCutoffId) continue;
+          const toId = quoteResolved[i]!;
           // GR9: unmatched/ambiguous quoted titles are NEVER written to `atom_link_pending`.
-          if (toId !== null && toId !== note.atom.id) {
-            desiredQuotes.set(key, toId);
+          if (toId !== null && toId !== nid) {
+            desiredQuotesByNote.get(nid)!.set(quoteEntries[i]!.link.key, toId);
           }
         }
       }
     }
 
     for (const job of pathJobs) {
+      if (quoteCutoffId !== null && job.note.atom.id > quoteCutoffId) continue;
       const budget: LinkBudget = { looksUsed: 0 };
       const res = await resolvePathLinks(tx, job.asker, job.ctx, job.note.atom, job.links, budget);
       const desiredPending = desiredPendingByNote.get(job.note.atom.id)!;
@@ -514,10 +608,14 @@ export async function runLinkSweepSlice(
       for (const k of res.pending) desiredPending.add(k);
     }
 
-    // Diff `'link'`, `'quote'`, `'supersedes'` edges and pending rows for every eligible note.
+    // Diff `'link'`, `'quote'`, `'supersedes'` edges and pending rows for every eligible note up to `quoteCutoffId`.
+    const committedNotes =
+      quoteCutoffId !== null ? eligibleNotes.filter(n => n.atom.id <= quoteCutoffId!) : eligibleNotes;
+    const committedBackfillRows =
+      quoteCutoffId !== null ? backfillRows.filter(r => r.id <= quoteCutoffId!) : backfillRows;
     let resolvedCount = 0;
     let pendingCount = 0;
-    for (const n of eligibleNotes) {
+    for (const n of committedNotes) {
       const diffKind = (kind: EdgeKind, existing: readonly EdgeRow[], desired: ReadonlyMap<string, Id>) => {
         const prevByKey = new Map<string, Id>();
         for (const e of existing) {
@@ -552,7 +650,7 @@ export async function runLinkSweepSlice(
     await remembering(tx, async () => {
       const refCache: RefRuleCache = new Map();
       const trigCtx = makeTriggerLookupCtx();
-      for (const n of eligibleNotes) {
+      for (const n of committedNotes) {
         const existing = edgesByFrom.get(n.atom.id) ?? [];
         const prevRef = new Set(existing.filter(e => e.kind === "ref").map(e => e.to_id));
         const prevTrig = new Set(existing.filter(e => e.kind === "trigger").map(e => e.to_id));
@@ -573,23 +671,25 @@ export async function runLinkSweepSlice(
       }
     });
 
-    await tx.backfillTextAuthors(backfillRows);
+    await tx.backfillTextAuthors(committedBackfillRows);
     await tx.applyBulkEdgeOps({ deleteEdges, insertEdges, deletePending, insertPending });
 
+    const effectiveHasMore = hasMore || quoteCutoffId !== null;
+    const effectiveCursor = quoteCutoffId !== null ? quoteCutoffId : nextCursor;
     if (opts.onlyId === undefined) {
-      if (hasMore) {
-        await tx.setLinkSweepState({ parser: sweepingMark, cursor: nextCursor });
+      if (effectiveHasMore) {
+        await tx.setLinkSweepState({ parser: sweepingMark, cursor: effectiveCursor });
       } else {
         await tx.setLinkSweepState({ parser: fingerprint, cursor: "" });
       }
     }
 
     return {
-      examined: batchIds.length,
-      backfilled: backfillRows.length,
+      examined: quoteCutoffId !== null ? batchIds.filter(id => id <= quoteCutoffId!).length : batchIds.length,
+      backfilled: committedBackfillRows.length,
       resolved: resolvedCount,
       pending: pendingCount,
-      done: !hasMore,
+      done: !effectiveHasMore,
       elapsedMs: performance.now() - t0,
     };
   });

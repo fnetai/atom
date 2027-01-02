@@ -58,6 +58,36 @@ describe("GR9 extractQuotedTitles", () => {
     ]);
   });
 
+  test("straight quote boundaries and single trailing period/comma stripping", () => {
+    const md = [
+      'A 5" bolt, see "Gas bills" today.',
+      'No open word"Title" and no close "Foo"bar alone.',
+      'Wrapped ("Paren Plan"), trailing "Dot Plan". and "Comma Plan",',
+      'Turkish "Işık Planı" and letter-bound ı"Skip"ş.',
+      'American stops: see "Noise in the garden." and "Gas bills," she said.',
+      'Curly stops: \u201cNoise in the garden.\u201d and \u201cGas bills,\u201d she said.',
+      'Kept punctuation: "Wait..." and "Why?" and "Watch out!" and "Dr.," and dropped "ab."',
+    ].join("\n\n");
+    expect(extractQuotedTitles(md)).toEqual([
+      { key: "gas bills", target: "Gas bills" },
+      { key: "paren plan", target: "Paren Plan" },
+      { key: "dot plan", target: "Dot Plan" },
+      { key: "comma plan", target: "Comma Plan" },
+      { key: "işik plani", target: "Işık Planı" },
+      { key: "noise in the garden", target: "Noise in the garden" },
+      { key: "wait...", target: "Wait..." },
+      { key: "why?", target: "Why?" },
+      { key: "watch out!", target: "Watch out!" },
+      { key: "dr.", target: "Dr." },
+    ]);
+    // Linear-time guard: many non-closing straight quotes on one line finish immediately.
+    const adversarial = `"a`.repeat(4000) + ' "Final Plan"';
+    const t0 = performance.now();
+    const advOut = extractQuotedTitles(adversarial);
+    expect(performance.now() - t0).toBeLessThan(200);
+    expect(advOut).toEqual([]);
+  });
+
   test("caps at 64 unique spans in first-occurrence order", () => {
     const md = Array.from({ length: 80 }, (_, i) => `"Title ${i + 1}"`).join(" ");
     const out = extractQuotedTitles(md);
