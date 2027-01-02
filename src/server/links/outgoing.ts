@@ -90,6 +90,9 @@ export async function readOutgoingLinks(
 
   const cut = opts.limit !== undefined ? collected.slice(0, opts.limit) : collected;
   const knownNames = new Map<Id, string>(cut.map(item => [item.id, item.name]));
+  if (cut.length > 0) {
+    await ctx.namesForPath([...new Set(cut.flatMap(i => i.path))], knownNames);
+  }
   const links: OutgoingLinkItem[] = [];
   for (const item of cut) {
     links.push({
