@@ -171,10 +171,11 @@ Nothing in Atom requires an embedding model:
   uses `?beyond=true` (omitting step-1 atoms and sibling-only entries; a shared rare tag reads
   `Both tagged “<tag>”`). Live updates refresh when the opened atom changes or on a live reset; a
   link added or removed from another note appears on the next opening of Info.
-- **Newer-note strip & Search detail (built):** when a visible non-mutual newer note replaces the
-  opened note in Read mode, a quiet strip above it reads `A newer note takes its place: ` **Title**
-  with **Open** (trailing `.md` omitted; non-shifting while loading, keeping scroll position steady
-  when appearing after scroll, silent on failure). Word hits, `"Close in meaning"`, and
+- **Newer-note strip & Search detail (built):** when the opened note in Read mode has a visible
+  newer note from `backlinks?kind=supersedes` (no mutual 2-cycle filter; `/search`, `/query`,
+  `/tags/notes`, and MCP exclude mutual cycles), a quiet strip above it reads
+  `A newer note takes its place: ` **Title** with **Open** (trailing `.md` omitted; non-shifting
+  while loading, keeping scroll position steady when appearing after scroll, silent on failure). Word hits, `"Close in meaning"`, and
   `Tagged “…”` in Search replace the note kind with `A newer note takes its place` for superseded
   notes.
 - **Note links and `supersedes` head links in Info & the reader (`d7`; built):** `[[Name]]`,
@@ -184,7 +185,7 @@ Nothing in Atom requires an embedding model:
   wrapped `[[Note]]` and `[[Note|alias]]`) appear as plain stacked underlined links in both Info and
   the reader — showing the alias or target when resolved, and staying plain text as written when
   unresolved or inaccessible. The sandboxed frame requests links only when a note holds at least one
-  wiki-link and receives only `{ resolved, complete }`. Resolved links share the solid blue style
+  wiki-link or `supersedes:` entry and receives only `{ resolved, supersedesResolved, complete }`. Resolved links share the solid blue style
   of Markdown links (`"<display>, opens note"`); unresolved links (missing and closed identically,
   `"<display>, no note you can open"`) turn muted dashed only when `complete` is `true`. Pressing
   an unresolved link asks the shell to re-check `/links` once; when the answer is complete, the
