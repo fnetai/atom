@@ -11,8 +11,16 @@ import { HEADING_LIMIT, projectFieldsText, TEXT_LIMIT } from "./text";
 /** SM2c: maximum code points in a returned/embedded passage. */
 export const PASSAGE_MAX_CP = 1_500;
 
-/** SM4: maximum frontmatter `queries:` rows extracted per atom. */
+/** SM4: maximum frontmatter `queries:` rows extracted per atom for meaning embedding. */
 export const QUERIES_MAX_PER_ATOM = 24;
+
+/** SM15: maximum frontmatter `queries:` rows read per atom by the words arm (order preserved). */
+export const QUERIES_WORDS_MAX_PER_ATOM = 256;
+
+/** SM15: maximum UTF-8 bytes retained across extracted frontmatter `queries:` entries in the words arm. */
+export const QUERIES_WORDS_BYTES_MAX = 32 * 1024;
+
+const EMPTY_QUESTION_HASH = new Uint8Array(0);
 
 /** Maximum code points retained for a single frontmatter `queries:` entry. */
 export const QUERY_MAX_CP = 500;
@@ -61,6 +69,10 @@ export interface CutPassagesOptions {
   maxPassageCp?: number;
   /** Maximum frontmatter `queries:` rows extracted (defaults to `QUERIES_MAX_PER_ATOM` = 24). */
   maxQueries?: number;
+  /** Optional UTF-8 byte ceiling across extracted frontmatter `queries:` entries (stops at first entry that would exceed). */
+  maxQueryBytes?: number;
+  /** When `false`, skips SHA-256 hashing of extracted `queries:` entries (defaults to `true`). */
+  hashQuestions?: boolean;
 }
 
 interface StepCounter {
@@ -334,6 +346,8 @@ function scanFrontmatter(
   text: string,
   truncated: boolean,
   maxQueries: number,
+  maxQueryBytes: number | undefined,
+  hashQuestions: boolean,
   steps: StepCounter,
 ): FrontmatterScan {
   const len = text.length;
@@ -359,6 +373,8 @@ function scanFrontmatter(
   let closed = false;
   let bodyStart = len;
   let inQueries = false;
+  let queryBytes = 0;
+  let bytesExhausted = false;
   const questions: CutQuestion[] = [];
   const seenQuestions = new Set<string>();
 
@@ -402,19 +418,25 @@ function scanFrontmatter(
           contentStart + 1 < rawEnd &&
           isSpaceOrTab(text.charCodeAt(contentStart + 1));
         if (isDashItem) {
-          if (questions.length < maxQueries) {
+          if (!bytesExhausted && questions.length < maxQueries) {
             const valStart = contentStart + 2;
             const rawVal = text.slice(valStart, rawEnd);
             const cleaned = clipCodePoints(parseYamlListScalar(rawVal, steps), QUERY_MAX_CP, steps);
             if (cleaned.length > 0 && !seenQuestions.has(cleaned)) {
-              seenQuestions.add(cleaned);
-              questions.push({
-                kind: "question",
-                startU16: valStart,
-                endU16: rawEnd,
-                text: cleaned,
-                contentHash: hashPassageBody(cleaned),
-              });
+              const entryBytes = maxQueryBytes !== undefined ? Buffer.byteLength(cleaned, "utf8") : 0;
+              if (maxQueryBytes !== undefined && queryBytes + entryBytes > maxQueryBytes) {
+                bytesExhausted = true;
+              } else {
+                queryBytes += entryBytes;
+                seenQuestions.add(cleaned);
+                questions.push({
+                  kind: "question",
+                  startU16: valStart,
+                  endU16: rawEnd,
+                  text: cleaned,
+                  contentHash: hashQuestions ? hashPassageBody(cleaned) : EMPTY_QUESTION_HASH,
+                });
+              }
             }
           }
         } else if (lead === 0) {
@@ -733,6 +755,8 @@ export function cutPassagesCounted(
   const maxBytes = options.maxBytes ?? PASSAGE_TEXT_BYTES_MAX;
   const maxPassageCp = Math.max(1, options.maxPassageCp ?? PASSAGE_MAX_CP);
   const maxQueries = Math.max(0, options.maxQueries ?? QUERIES_MAX_PER_ATOM);
+  const maxQueryBytes = options.maxQueryBytes !== undefined ? Math.max(0, options.maxQueryBytes) : undefined;
+  const hashQuestions = options.hashQuestions !== false;
 
   const bounded = cutUtf8Counted(text, maxBytes, steps);
   const doc = bounded.text;
@@ -751,7 +775,7 @@ export function cutPassagesCounted(
   let bodyStartU16 = 0;
   let questions: CutQuestion[] = [];
   if (markdown) {
-    const fm = scanFrontmatter(doc, bounded.truncated, maxQueries, steps);
+    const fm = scanFrontmatter(doc, bounded.truncated, maxQueries, maxQueryBytes, hashQuestions, steps);
     if (fm.unclosedTruncated) {
       return {
         boundedText: doc,

@@ -692,6 +692,13 @@ describe("Format 19 SQLite schema, write-tx gate, diffing, backfill, delete, pru
       const { gen: genNull } = await t.kernel.vecSetModel({ ...makeModel(), door_mid: null, door_spread: null });
       expect(await t.kernel.vecPatchDoorCalibration(genNull, 0.7, 0.05)).toBe(false);
 
+      // Uncalibrated model accepts null/null + recheck:, refuses non-null door values.
+      const { gen: genUncal } = await t.kernel.vecSetModel({ ...makeModel(), calibrated: false, sure_high: null, sure_mid: null });
+      expect(await t.kernel.vecPatchDoorCalibration(genUncal, 0.7, 0.05)).toBe(false);
+      expect(await t.kernel.vecPatchDoorCalibration(genUncal, null, null)).toBe(true);
+      expect((await t.kernel.vecMeta()).model?.door_mid).toBeNull();
+      expect((await t.kernel.vecMeta()).fillAfter).toBe("recheck:");
+
       // Advance to a fresh gen for multi-page recheck test (limit = 1 forces recheck: prefix to persist across pages).
       const { gen: genRecheck } = await t.kernel.vecSetModel(makeModel());
       while (!(await t.kernel.vecAdvanceBackfill(500)).done) {}

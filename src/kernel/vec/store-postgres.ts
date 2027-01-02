@@ -191,8 +191,8 @@ export async function vecSetModelPg(
 }
 
 /**
- * SM13: single-winner CAS patch adding `door_mid`/`door_spread` to a calibrated legacy beta.14
- * `store['vec_model']` (where `door_mid === undefined`) WITHOUT changing `vec_gen`, and starting
+ * SM13/SM15: single-winner CAS patch adding `door_mid`/`door_spread` to a calibrated (or `null`/`null`
+ * to an uncalibrated) legacy beta.14 `store['vec_model']` (where `door_mid === undefined`) WITHOUT changing `vec_gen`, and starting
  * a same-`gen` recheck backfill (`recheck:` cursor) so `input_hash` reuse drops legacy `fields`
  * rows and refreshes changed body rows.
  */
@@ -204,7 +204,10 @@ export async function vecPatchDoorCalibrationPg(
 ): Promise<boolean> {
   const currentGen = parseVecCounter(await storeGet(pg, VEC_STORE_KEYS.gen));
   const model = parseVecModelState(await storeGet(pg, VEC_STORE_KEYS.model));
-  if (currentGen !== expectedGen || model === null || !model.calibrated || model.door_mid !== undefined) {
+  if (currentGen !== expectedGen || model === null || model.door_mid !== undefined) {
+    return false;
+  }
+  if (!model.calibrated && (doorMid !== null || doorSpread !== null)) {
     return false;
   }
   const serialized = serializeVecModelState({

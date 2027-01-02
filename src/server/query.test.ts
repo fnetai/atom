@@ -1751,7 +1751,7 @@ describe("POST /api/v1/query and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     const md = [
       "---",
       "tags:",
-      "  - excluded-card-tag",
+      "  - zzcardtagonly",
       "queries:",
       "  - excluded card door prompt",
       "summary: Primary logistics vendor contact in Rotterdam",
@@ -1768,11 +1768,16 @@ describe("POST /api/v1/query and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     expect(wordsHit.passages.length).toBe(1);
     expect(wordsHit.passages[0]!.name).toBe("VendorCard.md");
     expect(wordsHit.passages[0]!.text).toContain("Primary logistics vendor contact in Rotterdam");
-    expect(wordsHit.passages[0]!.text).not.toContain("excluded-card-tag");
+    expect(wordsHit.passages[0]!.text).not.toContain("zzcardtagonly");
     expect(wordsHit.passages[0]!.text).not.toContain("excluded card door prompt");
 
-    expect((await runQuery(app.kernel, null, rootAsker, { query: "excluded-card-tag", limit: 5, under: folder.id, excludeSignIn: true })).passages).toEqual([]);
-    expect((await runQuery(app.kernel, null, rootAsker, { query: "excluded card door prompt", limit: 5, under: folder.id, excludeSignIn: true })).passages).toEqual([]);
+    expect((await runQuery(app.kernel, null, rootAsker, { query: "zzcardtagonly", limit: 5, under: folder.id, excludeSignIn: true })).passages).toEqual([]);
+    // SM15: words arm matches frontmatter `queries:` at `low` certainty, returning fallback body properties and never the query text.
+    const doorWordHit = await runQuery(app.kernel, null, rootAsker, { query: "excluded card door prompt", limit: 5, under: folder.id, excludeSignIn: true });
+    expect(doorWordHit.passages.length).toBe(1);
+    expect(doorWordHit.passages[0]!.sure).toBe("low");
+    expect(doorWordHit.passages[0]!.text).toContain("Primary logistics vendor contact in Rotterdam");
+    expect(doorWordHit.passages[0]!.text).not.toContain("excluded card door prompt");
 
     // Meaning arm: live-verifies the fallback `pathKey: "fields"` row hashed without tags/queries,
     // and drops a stale legacy row hashed with tags/queries.
@@ -2025,6 +2030,40 @@ describe("POST /api/v1/query and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     expect(out.passages[0]?.sure).toBe("middling");
     expect(out.passages[0]?.text).toContain(doorBody);
     expect(out.passages[0]?.text).not.toContain("legacy-only-upgrade-tag");
+  });
+
+  test("SM15: with meaning off, 200th frontmatter query finds note at low certainty with body text and 257th finds nothing", async () => {
+    const { app, rootId, userdirs } = await setupServerWithTestAskers({ endpoint: () => null });
+    const folder = await app.kernel.create({ parent_id: userdirs.id, doc: { name: "SM15Folder", type: "atom.folder" } }, rootId);
+    const doorLines = Array.from({ length: 257 }, (_, i) => {
+      const n = i + 1;
+      if (n === 200) return `  - "e2equerytwohundred"`;
+      if (n === 257) return `  - "e2equerytwofiveseven"`;
+      return `  - "padentry_${n}"`;
+    });
+    const note = await app.kernel.create(
+      {
+        parent_id: folder.id,
+        doc: {
+          name: "ManyDoors.md",
+          type: "atom.file.markdown",
+          text: `---\nqueries:\n${doorLines.join("\n")}\n---\n\n# Body\n\nReal readable body passage.\n`,
+        },
+      },
+      rootId,
+    );
+    const rootAsker: Asker = { user: rootId, how: "session", session: "s-root" };
+    const hit = await runQuery(app.kernel, null, rootAsker, { query: "e2equerytwohundred", limit: 5, under: folder.id, excludeSignIn: true });
+    expect(hit.meaning).toBe("off");
+    expect(hit.passages.length).toBe(1);
+    expect(hit.passages[0]!.id).toBe(note.id);
+    expect(hit.passages[0]!.sure).toBe("low");
+    expect(hit.passages[0]!.found_by).toBe("words");
+    expect(hit.passages[0]!.text).toContain("Real readable body passage.");
+    expect(hit.passages[0]!.text).not.toContain("e2equerytwohundred");
+
+    const miss = await runQuery(app.kernel, null, rootAsker, { query: "e2equerytwofiveseven", limit: 5, under: folder.id, excludeSignIn: true });
+    expect(miss.passages).toEqual([]);
   });
 });
 

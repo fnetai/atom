@@ -2026,4 +2026,120 @@ describe("vec/filler (e5: SM6, SM7, SM8b, SM9, SM10, SM12, DI14)", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("SM13/SM15: uncalibrated beta.14 store missing door_mid patches null/null and runs recheck: with zero model calls", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "atom-uncal-upgrade-"));
+    const dbPath = join(dir, "store.db");
+    const kernel = await Kernel.open(dbPath);
+    let httpCalls = 0;
+    const srv = Bun.serve({
+      port: 0,
+      fetch() {
+        httpCalls++;
+        return new Response("should not be called", { status: 500 });
+      },
+    });
+    try {
+      const typesRow = await kernel.create({ parent_id: null, urn: "types", doc: { name: "types", type: "atom.folder" } });
+      await kernel.create({
+        parent_id: typesRow.id,
+        urn: "type/atom.file.markdown",
+        doc: {
+          name: "atom.file.markdown",
+          type: "atom.type",
+          paths: [{ name: "text", type: "string", search: true }],
+        },
+      });
+      const bodyText = "Uncalibrated upgrade note body.";
+      const md = `---\ntags:\n  - old-tag\n---\n\n# Note\n${bodyText}`;
+      const note = await kernel.create({
+        parent_id: null,
+        doc: { name: "Uncal.md", type: "atom.file.markdown", text: md, fields: { tags: ["old-tag"] } },
+      });
+      const beta14Uncal: VecModelState = {
+        model_id: "uncal-beta14-model",
+        dim: 4,
+        quant: "int8",
+        prefix_id: "none",
+        digest: "sha256:uncal",
+        probe_vec: [1, 0, 0, 0],
+        sure_high: null,
+        sure_mid: null,
+        calibrated: false,
+      };
+      const { gen } = await kernel.vecSetModel(beta14Uncal);
+      while (!(await kernel.vecAdvanceBackfill(500)).done) {}
+      const [claim] = await kernel.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0, limit: 1 });
+      const resolved = resolveModelSpec("uncal-beta14-model");
+      const bodyChunk = extractAtomChunks(
+        {
+          id: note.id,
+          name: "Uncal.md",
+          type: "atom.file.markdown",
+          urn: null,
+          doc: { name: "Uncal.md", type: "atom.file.markdown", text: md, fields: { tags: ["old-tag"] } },
+          paths: [
+            { name: "fields", parts: ["fields"], kind: "fields" },
+            { name: "text", parts: ["text"], kind: "string" },
+          ],
+        },
+        resolved,
+      ).find(c => c.kind === "passage")!;
+      await kernel.vecWriteAtom({
+        atomId: note.id,
+        gen,
+        token: claim!.token,
+        rows: [
+          {
+            chunkNo: 0,
+            kind: "passage",
+            pathKey: "fields",
+            startU16: 0,
+            endU16: 7,
+            headingU16: -1,
+            vec: packQuantizedVec(quantizeInt8(Float32Array.from([0, 1, 0, 0]))),
+            contentHash: sha256Bytes("old-tag"),
+            inputHash: sha256Bytes("old-fields-hash"),
+          },
+          {
+            chunkNo: 1,
+            kind: "passage",
+            pathKey: "text",
+            startU16: bodyChunk.startU16,
+            endU16: bodyChunk.endU16,
+            headingU16: bodyChunk.headingU16,
+            vec: packQuantizedVec(quantizeInt8(Float32Array.from([1, 0, 0, 0]))),
+            contentHash: bodyChunk.contentHash,
+            inputHash: bodyChunk.inputHash,
+          },
+        ],
+      });
+
+      const f = new VecFiller({
+        kernel,
+        endpoint: { protocol: "ollama", url: `http://127.0.0.1:${srv.port}`, model: "uncal-beta14-model", allowPrivateHttp: false, allowRemoteHttps: false },
+        quietMs: 0,
+        noteRestMs: 0,
+        backfillRestMs: 0,
+        probeOnStart: false,
+      });
+      f.start();
+      await f.idle();
+      expect(httpCalls).toBe(0);
+      const after = await kernel.vecMeta();
+      expect(after.gen).toBe(gen);
+      expect(after.model?.door_mid).toBeNull();
+      expect(after.model?.door_spread).toBeNull();
+      expect(after.fillAfter).toBeNull();
+      const rows = (await kernel.vecReadAtomRows([note.id], gen)).get(note.id) ?? [];
+      expect(rows.some(r => r.pathKey === "fields")).toBe(false);
+      expect(rows.length).toBe(1);
+      expect(rows[0]!.pathKey).toBe("text");
+      await f.close();
+    } finally {
+      srv.stop(true);
+      await kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

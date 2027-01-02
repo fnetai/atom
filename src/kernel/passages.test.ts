@@ -5,6 +5,8 @@ import {
   PASSAGE_MAX_CP,
   PASSAGE_TEXT_BYTES_MAX,
   QUERIES_MAX_PER_ATOM,
+  QUERIES_WORDS_BYTES_MAX,
+  QUERIES_WORDS_MAX_PER_ATOM,
   contentHashesEqual,
   cutPassages,
   cutPassagesCounted,
@@ -368,5 +370,32 @@ describe("cutPassages contract behavior (SM2c, SM4, SM6, SM7)", () => {
       expect(cut.boundedText.slice(p.startU16, p.endU16)).toBe(p.text);
       expect(codePointLength(p.text)).toBeLessThanOrEqual(PASSAGE_MAX_CP);
     }
+  });
+
+  test("SM15: preserves listed order (first 24 of 60), supports 256 words cap, prefix byte cutoff, and hashQuestions: false", () => {
+    const lines = Array.from({ length: 260 }, (_, i) => `  - "door_${String(i + 1).padStart(3, "0")}"`);
+    const md = `---\nqueries:\n${lines.join("\n")}\n---\n\n# Body\n\nPlain text.\n`;
+
+    // Meaning cap: strictly first 24 in listed order.
+    const meaningCut = cutPassages(md);
+    expect(meaningCut.questions.length).toBe(QUERIES_MAX_PER_ATOM);
+    expect(meaningCut.questions[0]!.text).toBe("door_001");
+    expect(meaningCut.questions[23]!.text).toBe("door_024");
+
+    // Words cap: first 256 in listed order, hash skipped when hashQuestions: false.
+    const wordsCut = cutPassages(md, {
+      maxQueries: QUERIES_WORDS_MAX_PER_ATOM,
+      maxQueryBytes: QUERIES_WORDS_BYTES_MAX,
+      hashQuestions: false,
+    });
+    expect(wordsCut.questions.length).toBe(256);
+    expect(wordsCut.questions[199]!.text).toBe("door_200");
+    expect(wordsCut.questions[255]!.text).toBe("door_256");
+    expect(wordsCut.questions.every(q => q.contentHash.byteLength === 0)).toBe(true);
+
+    // Byte ceiling stops at first entry that would exceed (never skips ahead to a smaller later entry).
+    const cappedMd = `---\nqueries:\n  - "alpha"\n  - "${"b".repeat(20)}"\n  - "tiny"\n---\n\n# Body\n\nOk.\n`;
+    const byteCut = cutPassages(cappedMd, { maxQueries: 256, maxQueryBytes: 10, hashQuestions: false });
+    expect(byteCut.questions.map(q => q.text)).toEqual(["alpha"]);
   });
 });

@@ -4628,6 +4628,23 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         expect(reEnqueued).toBeGreaterThanOrEqual(2);
         expect((await kA.vecMeta()).fillAfter).toBeNull();
         expect(n1.id.length + n2.id.length).toBeGreaterThan(0);
+
+        // SM15: uncalibrated model accepts null/null + recheck:, refuses non-null door values.
+        const cUncal = await kA.vecSetModel({
+          model_id: "uncal-pg-door-test",
+          dim: 4,
+          quant: "int8",
+          prefix_id: "none",
+          digest: "d-uncal",
+          probe_vec: [1, 0, 0, 0],
+          sure_high: null,
+          sure_mid: null,
+          calibrated: false,
+        });
+        expect(await kA.vecPatchDoorCalibration(cUncal.gen, 0.7, 0.05)).toBe(false);
+        expect(await kA.vecPatchDoorCalibration(cUncal.gen, null, null)).toBe(true);
+        expect((await kA.vecMeta()).model?.door_mid).toBeNull();
+        expect((await kA.vecMeta()).fillAfter).toBe("recheck:");
       } finally {
         mcB.stop();
         await rtB.stop();
