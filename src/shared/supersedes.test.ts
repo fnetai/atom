@@ -181,6 +181,7 @@ describe("GR10 shared supersedes target normalizer", () => {
     // Ambiguous spellings, decimals, unsafe integers, booleans, null, and missing text stay ignored.
     for (const bad of [
       { text: "---\nsupersedes: [[007]]\n---\n", fields: { supersedes: [[7]] } },
+      { text: "---\nsupersedes: [[ 2026 ]]\n---\n", fields: { supersedes: [[2026]] } },
       { text: "---\nsupersedes: [[0x10]]\n---\n", fields: { supersedes: [[16]] } },
       { text: "---\nsupersedes: [[0o10]]\n---\n", fields: { supersedes: [[8]] } },
       { text: "---\nsupersedes: [[+2026]]\n---\n", fields: { supersedes: [[2026]] } },

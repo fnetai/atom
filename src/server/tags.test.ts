@@ -545,6 +545,7 @@ describe("GR8 (Format 20): visible-only tags, Related rarest shared tag, and MCP
       const max100 = [...vis100].sort().at(-1)!;
       const before100 = await rig.ask("GET", `/api/v1/atoms/${vis100[0]!}/related?beyond=true&limit=50`, { session: rig.alice });
       expect(before100.status).toBe(200);
+      expect(before100.body.more).toBe(true);
       await makeClosedBefore("closed100", ["exact100"], max100);
       const after100 = await rig.ask("GET", `/api/v1/atoms/${vis100[0]!}/related?beyond=true&limit=50`, { session: rig.alice });
       expect(after100.status).toBe(200);
@@ -582,6 +583,7 @@ describe("GR8 (Format 20): visible-only tags, Related rarest shared tag, and MCP
       const max99 = [...vis99].sort().at(-1)!;
       const before99 = await rig.ask("GET", `/api/v1/atoms/${vis99[0]!}/related?beyond=true&limit=50`, { session: rig.alice });
       expect(before99.status).toBe(200);
+      expect(before99.body.more).toBe(false);
       await makeClosedBefore("closed99", ["exact99"], max99);
       const after99 = await rig.ask("GET", `/api/v1/atoms/${vis99[0]!}/related?beyond=true&limit=50`, { session: rig.alice });
       expect(after99.status).toBe(200);

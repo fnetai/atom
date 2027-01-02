@@ -471,8 +471,8 @@ async function rankSharedTags(
   }
 
   // Pick rarest non-neutral shared tag per visible candidate not already in hop1 or hop2.
-  // A tag that reached `tagRelatedPerTagMax` (100) visible notes makes no bond so Search `common`
-  // and `Related` stay aligned; raw-scan and closed-budget truncation keep their existing behaviour.
+  // A tag that reached `tagRelatedPerTagMax` (100) visible notes makes no bond and sets `truncated`;
+  // raw-scan and closed-budget truncation keep their existing behaviour.
   const bestByCand = new Map<Id, { meta: PlaceMeta; count: number; tagKey: string; display: string }>();
   for (const info of tagInfos) {
     if (info.count < 2 || info.hitVisibleCap) continue;
