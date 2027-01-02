@@ -2,8 +2,10 @@
 
 import { createHash } from "node:crypto";
 import type { Id } from "../../contract/model";
+import { extractSupersedesTargets } from "../shared/supersedes";
 import { fold, FOLDING, normalizeNameSep } from "./fold";
 import { extractLinks, LINK_KEY_MAX_BYTES } from "./links";
+import { extractQuotedTitles } from "./quotes";
 
 /** GR1: maximum edges stored per source atom per kind. */
 export const EDGE_CAP_PER_KIND = 500;
@@ -43,11 +45,29 @@ const PARSER_FINGERPRINT_SAMPLES = [
   "![img](pic.png) <a href=\"x\">t</a> [see [[Inner]] here](outer.md)",
 ];
 
-/** GR3 (d4): hash of `FOLDING` and fixed parser outputs (independent of runtime version). */
+const QUOTE_FINGERPRINT_SAMPLES = [
+  'See "First Idea" and \u201cSecond Idea\u201d and `"Code"` and ["Link"](Other.md).',
+  'Say "R&D Plan" and "İstanbul Planı" and "ab" and "a/b".',
+  '| Col |\n| --- |\n| "Table Plan" |\n\nA 5" bolt and \u201cCurly After\u201d.\n\n"Ent&#38;Plan"',
+  'A 5" bolt, see "Gas bills" and "Foo"bar and "Good Pin".',
+  'See "Noise in the garden." and "Gas bills," and "Wait..." and "Why?" and "Go!"',
+];
+
+const SUPERSEDES_FINGERPRINT_SAMPLES = [
+  { fields: { supersedes: "[[First Idea|Shown]]" } },
+  { fields: { supersedes: ["Old Plan", "dir/Other"] } },
+];
+
+/** GR3 (d4), GR9, GR10: hash of `FOLDING` and fixed link/quote/supersedes outputs (independent of runtime version). */
 export const LINK_PARSER_FINGERPRINT = createHash("sha256")
+  .update("quotes-supersedes-v3\0")
   .update(FOLDING)
   .update("\0")
   .update(JSON.stringify(PARSER_FINGERPRINT_SAMPLES.map(s => extractLinks(s))))
+  .update("\0")
+  .update(JSON.stringify(QUOTE_FINGERPRINT_SAMPLES.map(s => extractQuotedTitles(s))))
+  .update("\0")
+  .update(JSON.stringify(SUPERSEDES_FINGERPRINT_SAMPLES.map(d => extractSupersedesTargets(d))))
   .digest("hex");
 
 /** GR1 (d4): internal author snapshot for `textAuthorsByIds` (includes `updated_by`/`updated_via` for one-time `d4` backfill). */
@@ -136,7 +156,43 @@ export function wakeKeysOfName(name: string): string[] {
   return [...out];
 }
 
-export type EdgeKind = "link" | "ref" | "trigger";
+export type EdgeKind = "link" | "quote" | "supersedes" | "ref" | "trigger";
+
+/** GR10/SM16: bounded incoming `'supersedes'` candidates per target (round-robin across page targets). */
+export interface SupersedesIncomingBatch {
+  byTarget: Map<Id, Id[]>;
+  truncatedTargets: Set<Id>;
+}
+
+/** Unique-anchor edge kinds enforced by partial unique indexes (`atom_edge_ix_{link,quote,supersedes}_one`). */
+export function isUniqueAnchorEdgeKind(kind: EdgeKind): boolean {
+  return kind === "link" || kind === "quote" || kind === "supersedes";
+}
+
+/**
+ * Keeps the last row per `(from_id, kind, anchor_key)` for unique-anchor edge kinds while
+ * preserving all non-unique rows, matching SQLite's sequential delete+insert semantics on PG `UNNEST`.
+ */
+export function dedupeUniqueAnchorInsertRows<T extends { from_id: Id; kind: EdgeKind; anchor_key: string }>(
+  rows: readonly T[],
+): T[] {
+  if (rows.length <= 1) return [...rows];
+  const lastIdx = new Map<string, number>();
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]!;
+    if (!isUniqueAnchorEdgeKind(r.kind)) continue;
+    lastIdx.set(`${r.from_id}\0${r.kind}\0${r.anchor_key}`, i);
+  }
+  if (lastIdx.size === 0) return [...rows];
+  const out: T[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]!;
+    if (!isUniqueAnchorEdgeKind(r.kind) || lastIdx.get(`${r.from_id}\0${r.kind}\0${r.anchor_key}`) === i) {
+      out.push(r);
+    }
+  }
+  return out;
+}
 
 /** GR1 (ST8): one `'link'` edge row as streamed by `ST8` export and accepted by `ST8` import. */
 export interface ExportLinkRow {

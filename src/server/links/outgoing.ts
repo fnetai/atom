@@ -18,6 +18,7 @@ export interface OutgoingLinkItem {
   id: Id;
   name: string;
   path: Id[];
+  names: string[];
   kind: EdgeKind;
 }
 
@@ -28,7 +29,7 @@ export interface OutgoingLinksOutcome {
 }
 
 /**
- * GR4: reads outgoing edges of `targetId`, returning `{ links: [{ key, id, name, path, kind }], more, catching_up? }`.
+ * GR4: reads outgoing edges of `targetId`, returning `{ links: [{ key, id, name, path, names, kind }], more, catching_up? }`.
  * Unresolved links are absent from `atom_edge` and closed targets are filtered out identically.
  */
 export async function readOutgoingLinks(
@@ -68,7 +69,7 @@ export async function readOutgoingLinks(
     }
   }
 
-  const collected: OutgoingLinkItem[] = [];
+  const collected: Omit<OutgoingLinkItem, "names">[] = [];
   for (const r of rows) {
     const meta = visibleMap.get(r.to_id);
     if (meta === undefined) continue;
@@ -88,9 +89,20 @@ export async function readOutgoingLinks(
   );
 
   const cut = opts.limit !== undefined ? collected.slice(0, opts.limit) : collected;
+  const knownNames = new Map<Id, string>(cut.map(item => [item.id, item.name]));
+  if (cut.length > 0) {
+    await ctx.namesForPath([...new Set(cut.flatMap(i => i.path))], knownNames);
+  }
+  const links: OutgoingLinkItem[] = [];
+  for (const item of cut) {
+    links.push({
+      ...item,
+      names: await ctx.namesForPath(item.path, knownNames),
+    });
+  }
   const more = (opts.limit !== undefined && collected.length > opts.limit) || hitBound;
   return {
-    links: cut,
+    links,
     more,
     ...(catchingUp ? { catching_up: true as const } : {}),
   };

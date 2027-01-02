@@ -272,6 +272,7 @@ export function frameListPayload(
       ...(typeof item.passage === "string" ? { passage: sliceUtf8Safe(item.passage, 512) } : {}),
       ...(Array.isArray(item.path) ? { path: item.path } : {}),
       ...(Array.isArray(item.names) ? { names: item.names } : {}),
+      ...(item.superseded === true ? { superseded: true as const } : {}),
     };
     const fallback: TruncatedListPayload = {
       truncated: true,
@@ -369,6 +370,8 @@ export function frameQueryPayload(
       sure: string;
       found_by: string;
       related: readonly { id: string; name: string; why: string }[];
+      superseded?: true;
+      superseded_by?: { id: string; name: string };
     }[];
     meaning: string;
     calibrated: boolean;
@@ -402,6 +405,10 @@ export function frameQueryPayload(
       name: mcpShown(r.name),
       why: r.why,
     })),
+    ...(p.superseded === true ? { superseded: true as const } : {}),
+    ...(p.superseded_by !== undefined
+      ? { superseded_by: { id: p.superseded_by.id, name: mcpShown(p.superseded_by.name) } }
+      : {}),
   }));
 
   const full = {

@@ -32,6 +32,7 @@ import { within, type Asker } from "../asker";
 import type { AskerOf } from "../atoms";
 import { bodyOf, OTHER_BODY_LIMIT, type Guard } from "../changes";
 import { directoryOf } from "../directory";
+import { applySupersedesRanking, readSupersededForPage } from "../links/superseded";
 import { ListingGate, listingGateParams, withListingGate } from "../list-gate";
 import { SIGN_IN_SETTINGS_URN } from "../mcp/bans";
 import { isPlaceScoped, placesOf } from "../places";
@@ -77,6 +78,8 @@ export interface QueryPassage {
   readonly sure: SureLevel;
   readonly found_by: QueryFoundBy;
   readonly related: QueryRelatedItem[];
+  readonly superseded?: true;
+  readonly superseded_by?: { readonly id: Id; readonly name: string };
 }
 
 export interface QueryOutcome {
@@ -1137,22 +1140,35 @@ export async function runQuery(
       }
     }
 
-    const passages: QueryPassage[] = picked.map(c => ({
-      id: c.id,
-      path: c.path,
-      names: c.path.map(id => knownNames.get(id) ?? ""),
-      name: c.name,
-      type: c.type,
-      heading: c.heading,
-      text: c.text,
-      updated_at: c.updated_at,
-      score: c.score,
-      sure: c.sure,
-      found_by: c.found_by,
-      related: relatedCache.get(c.id) ?? [],
-    }));
+    // GR10/SM16: one bounded batch check per page inside the same snapshot.
+    const sup = await readSupersededForPage(
+      tx,
+      asker,
+      picked.map(c => c.id),
+      { excludeSignIn: opts.excludeSignIn, own, placeIds, exact },
+    );
+    const rankedPicked = applySupersedesRanking(picked, sup.visibleSupersedersByTarget);
 
-    const nothingSure = passages.length === 0 || passages[0]!.sure === "low";
+    const passages: QueryPassage[] = rankedPicked.map(c => {
+      const supBy = sup.byTarget.get(c.id);
+      return {
+        id: c.id,
+        path: c.path,
+        names: c.path.map(id => knownNames.get(id) ?? ""),
+        name: c.name,
+        type: c.type,
+        heading: c.heading,
+        text: c.text,
+        updated_at: c.updated_at,
+        score: c.score,
+        sure: c.sure,
+        found_by: c.found_by,
+        related: relatedCache.get(c.id) ?? [],
+        ...(supBy !== undefined ? { superseded: true as const, superseded_by: { id: supBy.id, name: supBy.name } } : {}),
+      };
+    });
+
+    const nothingSure = passages.length === 0 || passages.every(p => p.sure === "low");
     return {
       passages,
       meaning: finalMeaning,

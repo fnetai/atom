@@ -59,8 +59,10 @@ import {
   type FolderScanResult,
   type FoldedLookupResult,
   type LinkCandidate,
+  isUniqueAnchorEdgeKind,
   type LinkSweepState,
   type PendingLinkRow,
+  type SupersedesIncomingBatch,
 } from "./edges";
 export type { ExportLinkRow };
 import {
@@ -545,6 +547,10 @@ export interface KernelReader {
   edgesFromBounded(fromId: Id, limit: number, kinds?: readonly EdgeKind[]): Promise<EdgeRow[]>;
   /** GR4/GR5 (d5): index-only distinct `from_id` keyset page over `atom_edge_ix_to` for one `(toId, kind)`. */
   backlinkFromIdsPage(toId: Id, kind: EdgeKind, afterFromId: string, limit: number): Promise<Id[]>;
+  /** GR10/SM16: bounded round-robin incoming `'supersedes'` candidates per target (`GROUP BY to_id, from_id`). */
+  supersedesIncomingBatch(targetIds: readonly Id[], capPerTarget?: number, capTotal?: number): Promise<SupersedesIncomingBatch>;
+  /** GR10/SM16: exact outgoing `'supersedes'` pairs restricted to `(fromIds x toIds)` for mutual 2-cycle detection. */
+  supersedesOutgoingPairs(fromIds: readonly Id[], toIds: readonly Id[]): Promise<Set<string>>;
   /** GR8 (Format 20): PK-ordered tags of one atom. */
   tagsOfAtom(atomId: Id): Promise<Array<{ tag_key: string; display: string; source: TagSource }>>;
   /** GR8 (Format 20): batched PK-ordered tags of multiple atoms (chunked by 500). */
@@ -1626,6 +1632,14 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => this.#backlinkFromIdsPageSync(toId, kind, afterFromId, limit));
   }
 
+  supersedesIncomingBatch(targetIds: readonly Id[], capPerTarget = 64, capTotal = 2_000): Promise<SupersedesIncomingBatch> {
+    return this.#readOp(undefined, () => this.#supersedesIncomingBatchSync(targetIds, capPerTarget, capTotal));
+  }
+
+  supersedesOutgoingPairs(fromIds: readonly Id[], toIds: readonly Id[]): Promise<Set<string>> {
+    return this.#readOp(undefined, () => this.#supersedesOutgoingPairsSync(fromIds, toIds));
+  }
+
   tagsOfAtom(atomId: Id): Promise<Array<{ tag_key: string; display: string; source: TagSource }>> {
     return this.#readOp(undefined, () => this.#tagsOfAtomSync(atomId));
   }
@@ -2534,6 +2548,18 @@ export class SqliteKernel implements Kernel {
     };
     const renamed = updated.name !== row.name;
     const typeChanged = updated.type !== row.type;
+    const retypedIntoMd =
+      typeChanged &&
+      said !== null &&
+      said.text !== null &&
+      this.#isMarkdownType(updated.type) &&
+      !this.#isMarkdownType(row.type);
+    if (retypedIntoMd) {
+      // GR10: retyping into Markdown re-attributes `text_by`/`text_via` to the retyper so
+      // frontmatter `supersedes:` can never resolve under a previous non-Markdown author's rights.
+      updated.text_by = maker?.user ?? "";
+      updated.text_via = maker?.via ?? null;
+    }
     if (listedNow !== listedBefore) {
       const { lower: under, upper: over } = below(row.path);
       this.#unindexBelow(ws, row.path, under, over);
@@ -3542,8 +3568,8 @@ export class SqliteKernel implements Kernel {
   #cleanGoingLinksSync(ws: WriteState, goneIds: readonly string[]): void {
     if (goneIds.length === 0) return;
     const idsJson = JSON.stringify(goneIds);
-    // Exact order (GR2): 1) wake cursors, 2) outgoing edges (all kinds, so internal links are not demoted),
-    // 3) outgoing pending, 4) demote remaining incoming `'link'` rows to pending, 5) delete remaining incoming edges.
+    // Exact order (GR2, GR10): 1) wake cursors, 2) outgoing edges (all kinds, so internal links are not demoted),
+    // 3) outgoing pending, 4) demote remaining incoming `'link'` and `'supersedes'` rows to pending, 5) delete remaining incoming edges.
     this.#db.query(`delete from link_wake where atom_id in (select value from json_each(?1))`).run(idsJson);
     this.#db.query(`delete from atom_edge where from_id in (select value from json_each(?1))`).run(idsJson);
     this.#db.query(`delete from atom_link_pending where from_id in (select value from json_each(?1))`).run(idsJson);
@@ -3551,7 +3577,7 @@ export class SqliteKernel implements Kernel {
       .query(
         `insert into atom_link_pending (from_id, key)
          select from_id, anchor_key from atom_edge
-         where to_id in (select value from json_each(?1)) and kind = 'link'
+         where to_id in (select value from json_each(?1)) and kind in ('link', 'supersedes')
          on conflict do nothing`,
       )
       .run(idsJson);
@@ -3643,6 +3669,85 @@ export class SqliteKernel implements Kernel {
       )
       .all(text(toId, "to_id"), kind, afterFromId, safeLimit);
     return rows.map(r => r.from_id);
+  }
+
+  #supersedesIncomingBatchSync(targetIds: readonly Id[], capPerTarget = 64, capTotal = 2_000): SupersedesIncomingBatch {
+    const byTarget = new Map<Id, Id[]>();
+    const truncatedTargets = new Set<Id>();
+    if (
+      targetIds.length === 0 ||
+      !Number.isFinite(capPerTarget) ||
+      !Number.isFinite(capTotal) ||
+      capPerTarget <= 0 ||
+      capTotal <= 0
+    ) {
+      return { byTarget, truncatedTargets };
+    }
+    const unique = [...new Set(targetIds)];
+    const idsJson = JSON.stringify(unique);
+    const safePerTarget = Math.floor(capPerTarget);
+    const safeTotal = Math.floor(capTotal);
+    const rows = this.#db
+      .query<{ to_id: Id; from_id: Id; rn: number }, [string, number, number]>(
+        `select to_id, from_id, rn from (
+           select to_id, from_id,
+                  row_number() over (partition by to_id order by from_id asc) as rn
+           from (
+             select to_id, from_id
+             from atom_edge
+             where kind = 'supersedes' and to_id in (select value from json_each(?1))
+             group by to_id, from_id
+           )
+         )
+         where rn <= ?2
+         order by rn asc, to_id asc, from_id asc
+         limit ?3`,
+      )
+      .all(idsJson, safePerTarget + 1, safeTotal + 1);
+    const hitGlobal = rows.length > safeTotal;
+    const slice = hitGlobal ? rows.slice(0, safeTotal) : rows;
+    const cutoffRn = hitGlobal ? rows[safeTotal]!.rn : Infinity;
+    for (const r of slice) {
+      if (r.rn > safePerTarget) {
+        truncatedTargets.add(r.to_id);
+        continue;
+      }
+      let list = byTarget.get(r.to_id);
+      if (list === undefined) {
+        list = [];
+        byTarget.set(r.to_id, list);
+      }
+      list.push(r.from_id);
+      if (hitGlobal && r.rn >= cutoffRn - 1) {
+        truncatedTargets.add(r.to_id);
+      }
+    }
+    if (hitGlobal && rows[safeTotal]!.rn <= safePerTarget) {
+      truncatedTargets.add(rows[safeTotal]!.to_id);
+    }
+    if (hitGlobal && cutoffRn === 1) {
+      for (const id of unique) {
+        if (!byTarget.has(id)) truncatedTargets.add(id);
+      }
+    }
+    return { byTarget, truncatedTargets };
+  }
+
+  #supersedesOutgoingPairsSync(fromIds: readonly Id[], toIds: readonly Id[]): Set<string> {
+    const pairs = new Set<string>();
+    if (fromIds.length === 0 || toIds.length === 0) return pairs;
+    const rows = this.#db
+      .query<{ from_id: Id; to_id: Id }, [string, string]>(
+        `select distinct from_id, to_id
+         from atom_edge
+         where kind = 'supersedes'
+           and from_id in (select value from json_each(?1))
+           and to_id in (select value from json_each(?2))
+         order by from_id asc, to_id asc`,
+      )
+      .all(JSON.stringify([...new Set(fromIds)]), JSON.stringify([...new Set(toIds)]));
+    for (const r of rows) pairs.add(`${r.from_id}\0${r.to_id}`);
+    return pairs;
   }
 
   // ---- GR8 (Format 20): tag sync and index-backed read helpers ----
@@ -4094,12 +4199,12 @@ export class SqliteKernel implements Kernel {
       for (const k of delP) stmt.run(diff.fromId, k);
     }
     if (insE && insE.length > 0) {
-      const dropLink = this.#db.prepare(`delete from atom_edge where from_id = ?1 and kind = 'link' and anchor_key = ?2`);
+      const dropUnique = this.#db.prepare(`delete from atom_edge where from_id = ?1 and kind = ?2 and anchor_key = ?3`);
       const put = this.#db.prepare(
         `insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, ?2, ?3, ?4, ?5) on conflict do nothing`,
       );
       for (const e of insE) {
-        if (e.kind === "link") dropLink.run(diff.fromId, e.anchor_key);
+        if (isUniqueAnchorEdgeKind(e.kind)) dropUnique.run(diff.fromId, e.kind, e.anchor_key);
         put.run(diff.fromId, e.kind, e.anchor_key, e.to_id, e.weight ?? 1.0);
       }
     }
@@ -4243,12 +4348,12 @@ export class SqliteKernel implements Kernel {
       for (const p of delP) stmt.run(p.from_id, p.key);
     }
     if (insE && insE.length > 0) {
-      const dropLink = this.#db.prepare(`delete from atom_edge where from_id = ?1 and kind = 'link' and anchor_key = ?2`);
+      const dropUnique = this.#db.prepare(`delete from atom_edge where from_id = ?1 and kind = ?2 and anchor_key = ?3`);
       const put = this.#db.prepare(
         `insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, ?2, ?3, ?4, ?5) on conflict do nothing`,
       );
       for (const e of insE) {
-        if (e.kind === "link") dropLink.run(e.from_id, e.anchor_key);
+        if (isUniqueAnchorEdgeKind(e.kind)) dropUnique.run(e.from_id, e.kind, e.anchor_key);
         put.run(e.from_id, e.kind, e.anchor_key, e.to_id, e.weight ?? 1.0);
       }
     }
@@ -6300,6 +6405,8 @@ export class SqliteKernel implements Kernel {
       atomPlacesMeta: ids => this.#readOp(ctx, () => this.#atomPlacesMetaSync(ids)),
       edgesFromBounded: (fromId, limit, kinds) => this.#readOp(ctx, () => this.#edgesFromBoundedSync(fromId, limit, kinds)),
       backlinkFromIdsPage: (toId, kind, afterFromId, limit) => this.#readOp(ctx, () => this.#backlinkFromIdsPageSync(toId, kind, afterFromId, limit)),
+      supersedesIncomingBatch: (targetIds, capPerTarget, capTotal) => this.#readOp(ctx, () => this.#supersedesIncomingBatchSync(targetIds, capPerTarget, capTotal)),
+      supersedesOutgoingPairs: (fromIds, toIds) => this.#readOp(ctx, () => this.#supersedesOutgoingPairsSync(fromIds, toIds)),
       tagsOfAtom: atomId => this.#readOp(ctx, () => this.#tagsOfAtomSync(atomId)),
       tagsOfAtoms: atomIds => this.#readOp(ctx, () => this.#tagsOfAtomsSync(atomIds)),
       tagAtomIdsPage: (tagKey, afterAtomId, limit, afterSource) => this.#readOp(ctx, () => this.#tagAtomIdsPageSync(tagKey, afterAtomId, limit, afterSource)),
@@ -6412,6 +6519,8 @@ export class SqliteKernel implements Kernel {
       atomPlacesMeta: ids => this.#readOp(ctx, () => this.#atomPlacesMetaSync(ids)),
       edgesFromBounded: (fromId, limit, kinds) => this.#readOp(ctx, () => this.#edgesFromBoundedSync(fromId, limit, kinds)),
       backlinkFromIdsPage: (toId, kind, afterFromId, limit) => this.#readOp(ctx, () => this.#backlinkFromIdsPageSync(toId, kind, afterFromId, limit)),
+      supersedesIncomingBatch: (targetIds, capPerTarget, capTotal) => this.#readOp(ctx, () => this.#supersedesIncomingBatchSync(targetIds, capPerTarget, capTotal)),
+      supersedesOutgoingPairs: (fromIds, toIds) => this.#readOp(ctx, () => this.#supersedesOutgoingPairsSync(fromIds, toIds)),
       tagsOfAtom: atomId => this.#readOp(ctx, () => this.#tagsOfAtomSync(atomId)),
       tagsOfAtoms: atomIds => this.#readOp(ctx, () => this.#tagsOfAtomsSync(atomIds)),
       tagAtomIdsPage: (tagKey, afterAtomId, limit, afterSource) => this.#readOp(ctx, () => this.#tagAtomIdsPageSync(tagKey, afterAtomId, limit, afterSource)),

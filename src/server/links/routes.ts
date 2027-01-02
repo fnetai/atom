@@ -39,8 +39,8 @@ function parseLimit(raw: string | null, fallback: number, max: number): number {
 
 function parseKind(raw: string | null): EdgeKind | undefined {
   if (raw === null) return undefined;
-  if (raw === "link" || raw === "ref" || raw === "trigger") return raw;
-  throw new AtomError("input.invalid", "kind must be link, ref, or trigger");
+  if (raw === "link" || raw === "quote" || raw === "supersedes" || raw === "ref" || raw === "trigger") return raw;
+  throw new AtomError("input.invalid", "kind must be link, quote, supersedes, ref, or trigger");
 }
 
 function parseBool(raw: string | null, name: string): boolean | undefined {

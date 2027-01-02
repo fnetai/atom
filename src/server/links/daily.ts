@@ -18,6 +18,7 @@ import {
 import { isTransientStoreError } from "../../kernel/failures";
 import type { Kernel } from "../../kernel/kernel";
 import { extractLinks, type ParsedLink } from "../../kernel/links";
+import { extractSupersedesTargets, SUPERSEDES_MAX_PER_ATOM } from "../../shared/supersedes";
 import type { Log } from "../serve";
 import { resolveNameLinksBatch, type NameLinkEntry } from "./resolve-names";
 import { resolvePathLinks } from "./resolve-paths";
@@ -217,25 +218,39 @@ export async function runLinkDailySlice(
       const distinctIds = [...new Set(allSelected.map(r => r.from_id))];
       const atoms = await tx.getMany(distinctIds);
       const authors = await tx.textAuthorsByIds(distinctIds);
-      const existingEdges = await tx.edgesFrom(distinctIds, "link");
+      const existingEdges = await tx.edgesFrom(distinctIds);
       const baseCtx = await loadEligibility(tx);
+      const mdTypes = new Set(await tx.markdownTypeNames());
 
       const atomById = new Map<Id, Atom>();
       for (const a of atoms) atomById.set(a.id, a);
       const linksByFrom = new Map<Id, Set<string>>();
-      const parsedByFrom = new Map<Id, Map<string, ParsedLink>>();
+      const supByFrom = new Map<Id, Set<string>>();
+      const parsedLinksByFrom = new Map<Id, Map<string, ParsedLink>>();
+      const parsedSupByFrom = new Map<Id, Map<string, ParsedLink>>();
       for (const e of existingEdges) {
-        let s = linksByFrom.get(e.from_id);
-        if (s === undefined) {
-          s = new Set();
-          linksByFrom.set(e.from_id, s);
+        if (e.kind === "link") {
+          let s = linksByFrom.get(e.from_id);
+          if (s === undefined) {
+            s = new Set();
+            linksByFrom.set(e.from_id, s);
+          }
+          s.add(e.anchor_key);
+        } else if (e.kind === "supersedes") {
+          let s = supByFrom.get(e.from_id);
+          if (s === undefined) {
+            s = new Set();
+            supByFrom.set(e.from_id, s);
+          }
+          s.add(e.anchor_key);
         }
-        s.add(e.anchor_key);
       }
 
       interface CandidateRow {
         atom: Atom;
         link: ParsedLink;
+        needLink: boolean;
+        needSupersedes: boolean;
         textBy: Id;
         textVia: Id | null;
         authorKey: string;
@@ -249,38 +264,52 @@ export async function runLinkDailySlice(
           deletePending.push({ from_id: row.from_id, key: row.key });
           continue;
         }
-        if (linksByFrom.get(row.from_id)?.has(row.key)) {
-          deletePending.push({ from_id: row.from_id, key: row.key });
-          continue;
-        }
         if (!(await isEligiblePlace(baseCtx, { id: atom.id, path: atom.path, type: atom.type, name: atom.name }))) {
           deletePending.push({ from_id: row.from_id, key: row.key });
           continue;
         }
         const text = typeof atom.doc.text === "string" ? atom.doc.text : null;
-        if (text === null) {
+        let lMap = parsedLinksByFrom.get(atom.id);
+        if (lMap === undefined) {
+          lMap = new Map();
+          if (text !== null) {
+            for (const l of extractLinks(text)) lMap.set(l.key, l);
+          }
+          parsedLinksByFrom.set(atom.id, lMap);
+        }
+        let sMap = parsedSupByFrom.get(atom.id);
+        if (sMap === undefined) {
+          sMap = new Map();
+          if (text !== null && mdTypes.has(atom.type)) {
+            for (const s of extractSupersedesTargets(atom.doc)) {
+              sMap.set(s.key, { key: s.key, target: s.target, isPath: s.isPath, kind: "wiki" });
+            }
+          }
+          parsedSupByFrom.set(atom.id, sMap);
+        }
+        const bodyLink = lMap.get(row.key);
+        const supLink = sMap.get(row.key);
+        if (bodyLink === undefined && supLink === undefined) {
           deletePending.push({ from_id: row.from_id, key: row.key });
           continue;
         }
-        let map = parsedByFrom.get(atom.id);
-        if (map === undefined) {
-          map = new Map();
-          for (const l of extractLinks(text)) map.set(l.key, l);
-          parsedByFrom.set(atom.id, map);
-        }
-        const link = map.get(row.key);
-        if (link === undefined) {
+        const needLink = bodyLink !== undefined && !linksByFrom.get(row.from_id)?.has(row.key);
+        const needSupersedes = supLink !== undefined && !supByFrom.get(row.from_id)?.has(row.key);
+        if (!needLink && !needSupersedes) {
           deletePending.push({ from_id: row.from_id, key: row.key });
           continue;
         }
-        if ((linksByFrom.get(atom.id)?.size ?? 0) >= EDGE_CAP_PER_KIND) {
-          continue;
-        }
+        const canLink = needLink && (linksByFrom.get(atom.id)?.size ?? 0) < EDGE_CAP_PER_KIND;
+        const canSup = needSupersedes && (supByFrom.get(atom.id)?.size ?? 0) < SUPERSEDES_MAX_PER_ATOM;
+        if (!canLink && !canSup) continue;
         const auth = authors.get(atom.id);
         if (auth === undefined || auth.text_by === null || auth.text_by === "") continue;
+        const link = bodyLink ?? supLink!;
         candidates.push({
           atom,
           link,
+          needLink: canLink,
+          needSupersedes: canSup,
           textBy: auth.text_by,
           textVia: auth.text_via,
           authorKey: `${auth.text_by}\0${auth.text_via ?? ""}`,
@@ -302,7 +331,17 @@ export async function runLinkDailySlice(
         }
 
         const nameEntries: NameLinkEntry[] = [];
-        const pathByNote = new Map<Id, { atom: Atom; asker: NonNullable<ReturnType<typeof askerByAuthor.get>>; ctx: typeof userCtx; links: ParsedLink[] }>();
+        const nameMeta: CandidateRow[] = [];
+        const pathByNote = new Map<
+          Id,
+          {
+            atom: Atom;
+            asker: NonNullable<ReturnType<typeof askerByAuthor.get>>;
+            ctx: typeof userCtx;
+            links: ParsedLink[];
+            metaByKey: Map<string, CandidateRow>;
+          }
+        >();
 
         for (const [authorKey, list] of groupByAuthor) {
           const asker = askerByAuthor.get(authorKey)!;
@@ -319,34 +358,55 @@ export async function runLinkDailySlice(
             if (c.isPath) {
               let job = pathByNote.get(c.atom.id);
               if (job === undefined) {
-                job = { atom: c.atom, asker, ctx, links: [] };
+                job = { atom: c.atom, asker, ctx, links: [], metaByKey: new Map() };
                 pathByNote.set(c.atom.id, job);
               }
               job.links.push(c.link);
+              job.metaByKey.set(c.link.key, c);
             } else {
               nameEntries.push({ note: c.atom, link: c.link, asker, ctx, authorKey });
+              nameMeta.push(c);
             }
           }
         }
 
         const edgeCountByFrom = new Map<Id, number>();
         for (const [fromId, keys] of linksByFrom) edgeCountByFrom.set(fromId, keys.size);
+        const supCountByFrom = new Map<Id, number>();
+        for (const [fromId, keys] of supByFrom) supCountByFrom.set(fromId, keys.size);
         const canInsertLink = (fromId: Id): boolean => {
           const count = edgeCountByFrom.get(fromId) ?? 0;
           if (count >= EDGE_CAP_PER_KIND) return false;
           edgeCountByFrom.set(fromId, count + 1);
           return true;
         };
+        const canInsertSup = (fromId: Id): boolean => {
+          const count = supCountByFrom.get(fromId) ?? 0;
+          if (count >= SUPERSEDES_MAX_PER_ATOM) return false;
+          supCountByFrom.set(fromId, count + 1);
+          return true;
+        };
 
+        const resolvedPendingKeys = new Set<string>();
         if (nameEntries.length > 0) {
           const resolved = await resolveNameLinksBatch(tx, nameEntries);
           for (let i = 0; i < nameEntries.length; i++) {
             const toId = resolved[i]!;
-            const entry = nameEntries[i]!;
-            if (toId === null || entry.note.id === toId) continue;
-            if (!canInsertLink(entry.note.id)) continue;
-            insertEdges.push({ from_id: entry.note.id, kind: "link", anchor_key: entry.link.key, to_id: toId });
-            deletePending.push({ from_id: entry.note.id, key: entry.link.key });
+            const meta = nameMeta[i]!;
+            if (toId === null || meta.atom.id === toId) continue;
+            let added = false;
+            if (meta.needLink && canInsertLink(meta.atom.id)) {
+              insertEdges.push({ from_id: meta.atom.id, kind: "link", anchor_key: meta.link.key, to_id: toId });
+              added = true;
+            }
+            if (meta.needSupersedes && canInsertSup(meta.atom.id)) {
+              insertEdges.push({ from_id: meta.atom.id, kind: "supersedes", anchor_key: meta.link.key, to_id: toId });
+              added = true;
+            }
+            if (added) {
+              deletePending.push({ from_id: meta.atom.id, key: meta.link.key });
+              resolvedPendingKeys.add(`${meta.atom.id}\0${meta.link.key}`);
+            }
           }
         }
 
@@ -355,15 +415,40 @@ export async function runLinkDailySlice(
           const res = await resolvePathLinks(tx, job.asker, job.ctx, job.atom, job.links, budget);
           for (const [k, toId] of res.resolved) {
             if (toId === job.atom.id) continue;
-            if (!canInsertLink(job.atom.id)) break;
-            insertEdges.push({ from_id: job.atom.id, kind: "link", anchor_key: k, to_id: toId });
-            deletePending.push({ from_id: job.atom.id, key: k });
+            const meta = job.metaByKey.get(k);
+            let added = false;
+            if (meta?.needLink && canInsertLink(job.atom.id)) {
+              insertEdges.push({ from_id: job.atom.id, kind: "link", anchor_key: k, to_id: toId });
+              added = true;
+            }
+            if (meta?.needSupersedes && canInsertSup(job.atom.id)) {
+              insertEdges.push({ from_id: job.atom.id, kind: "supersedes", anchor_key: k, to_id: toId });
+              added = true;
+            }
+            if (added) {
+              deletePending.push({ from_id: job.atom.id, key: k });
+              resolvedPendingKeys.add(`${job.atom.id}\0${k}`);
+            }
           }
         }
+        const dropped = Math.max(0, deletePending.length - resolvedPendingKeys.size);
+        await tx.applyBulkEdgeOps({ insertEdges, deletePending });
+        if (opts.onlyRow === undefined) {
+          await tx.setLinkSweepState({ dailyCursor: done ? "" : encodeDailyCursor(lastFrom, lastKey) });
+        }
+        return {
+          status: done ? ("done" as const) : ("slice" as const),
+          scanned,
+          skippedUnmatched,
+          examined: allSelected.length,
+          resolved: insertEdges.length,
+          dropped,
+          elapsedMs: performance.now() - t0,
+        };
       }
     }
 
-    const dropped = deletePending.length - insertEdges.length;
+    const dropped = deletePending.length;
     await tx.applyBulkEdgeOps({ insertEdges, deletePending });
     if (opts.onlyRow === undefined) {
       await tx.setLinkSweepState({ dailyCursor: done ? "" : encodeDailyCursor(lastFrom, lastKey) });

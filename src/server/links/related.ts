@@ -20,7 +20,16 @@ import {
   type VisibilityContext,
 } from "./visible";
 
-export type RelatedWhy = "links to" | "linked from" | "references" | "referenced by" | "shares tag";
+export type RelatedWhy =
+  | "links to"
+  | "linked from"
+  | "mentions"
+  | "mentioned by"
+  | "takes the place of"
+  | "replaced by"
+  | "references"
+  | "referenced by"
+  | "shares tag";
 
 export interface RelatedItem {
   id: Id;
@@ -38,13 +47,17 @@ export interface RelatedOutcome {
   catching_up?: true;
 }
 
-const RELATED_KINDS: readonly EdgeKind[] = ["link", "ref"];
+const RELATED_KINDS: readonly EdgeKind[] = ["link", "quote", "supersedes", "ref"];
 const WHY_RANK: Record<RelatedWhy, number> = {
   "links to": 0,
   "linked from": 1,
-  references: 2,
-  "referenced by": 3,
-  "shares tag": 4,
+  mentions: 2,
+  "mentioned by": 3,
+  "takes the place of": 4,
+  "replaced by": 5,
+  references: 6,
+  "referenced by": 7,
+  "shares tag": 8,
 };
 const TAG_SOURCE_RANK: Record<TagSource, number> = {
   frontmatter: 0,
@@ -67,8 +80,22 @@ interface Hop2Acc {
   why: RelatedWhy;
 }
 
-const outWhy = (kind: EdgeKind): RelatedWhy => (kind === "link" ? "links to" : "references");
-const inWhy = (kind: EdgeKind): RelatedWhy => (kind === "link" ? "linked from" : "referenced by");
+const outWhy = (kind: EdgeKind): RelatedWhy =>
+  kind === "link"
+    ? "links to"
+    : kind === "quote"
+      ? "mentions"
+      : kind === "supersedes"
+        ? "takes the place of"
+        : "references";
+const inWhy = (kind: EdgeKind): RelatedWhy =>
+  kind === "link"
+    ? "linked from"
+    : kind === "quote"
+      ? "mentioned by"
+      : kind === "supersedes"
+        ? "replaced by"
+        : "referenced by";
 
 /** Step 1: collect target outgoing edges and page incoming edges live up to `visibleMax` / closed budget. */
 async function readNearest(
@@ -94,18 +121,17 @@ async function readNearest(
   };
 
   const outCap = EDGE_CAP_PER_KIND + 1;
-  const outLink = await tx.edgesFromBounded(targetId, outCap, ["link"]);
-  const outRef = await tx.edgesFromBounded(targetId, outCap, ["ref"]);
-  if (outLink.length >= outCap || outRef.length >= outCap) hitBound = true;
-
   const hop1Out = new Map<Id, RelatedWhy>();
   const addOut = (id: Id, why: RelatedWhy) => {
     if (id === targetId) return;
     const cur = hop1Out.get(id);
     if (cur === undefined || WHY_RANK[why] < WHY_RANK[cur]) hop1Out.set(id, why);
   };
-  for (const r of outLink) addOut(r.to_id, outWhy(r.kind));
-  for (const r of outRef) addOut(r.to_id, outWhy(r.kind));
+  for (const kind of RELATED_KINDS) {
+    const rows = await tx.edgesFromBounded(targetId, outCap, [kind]);
+    if (rows.length >= outCap) hitBound = true;
+    for (const r of rows) addOut(r.to_id, outWhy(r.kind));
+  }
 
   const outIds = [...hop1Out.keys()];
   let stopped = false;
@@ -193,17 +219,17 @@ async function readBridge(
     return true;
   };
 
-  const outLink = await tx.edgesFromBounded(bridgeId, bridgeRawCap, ["link"]);
-  const outRef = await tx.edgesFromBounded(bridgeId, bridgeRawCap, ["ref"]);
-  if (outLink.length >= bridgeRawCap || outRef.length >= bridgeRawCap) truncated = true;
   const bOut = new Map<Id, RelatedWhy>();
   const addOut = (id: Id, why: RelatedWhy) => {
     if (id === bridgeId) return;
     const cur = bOut.get(id);
     if (cur === undefined || WHY_RANK[why] < WHY_RANK[cur]) bOut.set(id, why);
   };
-  for (const r of outLink) addOut(r.to_id, outWhy(r.kind));
-  for (const r of outRef) addOut(r.to_id, outWhy(r.kind));
+  for (const kind of RELATED_KINDS) {
+    const rows = await tx.edgesFromBounded(bridgeId, bridgeRawCap, [kind]);
+    if (rows.length >= bridgeRawCap) truncated = true;
+    for (const r of rows) addOut(r.to_id, outWhy(r.kind));
+  }
 
   const outEntries = [...bOut.entries()];
   for (let i = 0; i < outEntries.length; i += LINK_KEYSET_PAGE) {

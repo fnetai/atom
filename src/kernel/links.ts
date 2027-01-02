@@ -172,7 +172,7 @@ export function normalizeLinkTarget(rawTarget: string, kind: ParsedLinkKind): Om
  * `parseMarkdownHeadings` in `src/kernel/text.ts`: unclosed front matter stays ordinary text
  * unless `truncated === true`.
  */
-function stripFrontmatter(text: string, truncated: boolean): string {
+export function stripFrontmatter(text: string, truncated: boolean): string {
   const len = text.length;
   const pos = text.startsWith("\uFEFF") ? 1 : 0;
   if (!text.startsWith("---\n", pos) && !text.startsWith("---\r\n", pos)) return pos === 0 ? text : text.slice(pos);

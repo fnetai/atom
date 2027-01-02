@@ -1,0 +1,3 @@
+- Recognize quoted note titles (`"..."` and `“...”`) in Markdown notes as `'quote'` relations in `links`, `backlinks`, and `related` (no pending rows for unmatched quotes; bonds form on write, edit, or sweep) (`GR9`).
+- Recognize frontmatter `supersedes:` (single string, list, or Obsidian `[[Target]]` / `[[Target|Shown]]`) as `'supersedes'` relations with background waking, rename survival, self/cycle/ambiguity handling, and `superseded` / `superseded_by` on `query`, `search`, and `tags/notes` (`GR10`, `SM16`).
+- In `query`, place a visible superseding note ahead of the older note and cap the older note at `middling` when both appear in the answer (`SM16`).

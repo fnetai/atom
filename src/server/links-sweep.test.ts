@@ -833,6 +833,140 @@ describe("GR1–GR3 (d4) link sweep, author backfill, and daily round", () => {
     }
   }, 60_000);
 
+  test("GR9: sweep never loses quoted titles when earlier notes exhaust maxLinks or Round-2 candidate budget", async () => {
+    const rig = await openRig("sqlite");
+    try {
+      const target = await rig.kernel.create(
+        { parent_id: rig.sharedDir, doc: { name: "RealQuoteTarget.md", type: "atom.file.markdown", text: "" } },
+        rig.aliceId,
+      );
+      // Create 5 notes, sort by ID so the 4 filler notes are guaranteed strictly before `lateNote` in sweep order.
+      const pool: { id: string; doc: Record<string, unknown> }[] = [];
+      for (let i = 0; i < 5; i++) {
+        const created = await rig.kernel.create(
+          { parent_id: rig.sharedDir, doc: { name: `QuotePool${i}.md`, type: "atom.file.markdown", text: "" } },
+          rig.aliceId,
+        );
+        pool.push({ id: created.id, doc: created.doc });
+      }
+      pool.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      for (let i = 0; i < 4; i++) {
+        await rig.kernel.update(
+          pool[i]!.id,
+          { doc: { ...pool[i]!.doc, text: '"Alpha one" "Beta two" "Gamma three" "Delta four" "Epsilon five"' } },
+          rig.aliceId,
+        );
+      }
+      const lateNote = pool[4]!;
+      await rig.kernel.update(
+        lateNote.id,
+        { doc: { ...lateNote.doc, text: 'We read "RealQuoteTarget" yesterday.' } },
+        rig.aliceId,
+      );
+      // Clear any save-time quote edges so this test proves the sweep itself bonds `lateNote`.
+      await rig.kernel.applyBulkEdgeOps({
+        deleteEdges: [{ from_id: lateNote.id, kind: "quote", anchor_key: "realquotetarget", to_id: target.id }],
+      });
+      // Force fresh full sweep from empty cursor with `atomLimit: 500` (so all 5 pool notes share one slice) and tiny `maxLinks: 5`.
+      await rig.kernel.setLinkSweepState({ parser: "stale", cursor: "" });
+      let slices = 0;
+      for (;;) {
+        const res = await runLinkSweepSlice(rig.kernel, { atomLimit: 500, maxLinks: 5 });
+        slices++;
+        if (res === null || res.done) break;
+        if (slices > 20) throw new Error("sweep failed to terminate");
+      }
+      const lateQuotes = await rig.kernel.edgesFrom([lateNote.id], "quote");
+      expect(lateQuotes.some(e => e.to_id === target.id)).toBe(true);
+    } finally {
+      await rig.cleanup();
+    }
+  }, 30_000);
+
+  test("GR9: sweep still bonds a Round-2 quoted title when another note in the same slice triggers Round-2 sqlHitCap", async () => {
+    const rig = await openRig("sqlite");
+    try {
+      const secretFolder = await rig.kernel.create(
+        { parent_id: rig.bobDir, doc: { name: "SecretFlood", type: "atom.folder" } },
+        rig.bobId,
+      );
+      // Insert 1,050 hidden `FloodA`, 1,050 hidden `FloodB`, and 10 hidden `RealR2Target` rows (plus `name_key`)
+      // so `RealR2Target` enters Round 2 (past GLOBAL_ROUND1_PER_KEY = 8) and the combined batch hits `LINK_LOOKS_MAX = 2,000`.
+      const db = new Database(rig.dbPath!);
+      const parentRow = db.query<{ path: string }, [string]>("select path from atom where id = ?1").get(secretFolder.id)!;
+      const parentPath = parentRow.path;
+      const now = new Date().toISOString();
+      const atomStmt = db.prepare(
+        `insert into atom (id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by, text_via)
+         values (?1, ?2, ?3, ?4, 0, 'atom.file.markdown', 0, ?5, null, null, 1, ?6, ?6, ?7, ?7, null, null, ?7, null)`,
+      );
+      const nkStmt = db.prepare("insert into name_key (word, key, id) values (0, ?1, ?2)");
+      db.transaction(() => {
+        for (let i = 0; i < 1050; i++) {
+          const sf = `0sf${String(i).padStart(5, "0")}`;
+          const sfPath = `${parentPath}/${sf}`;
+          atomStmt.run(sf, secretFolder.id, sfPath, `Sf${i}`, JSON.stringify({ name: `Sf${i}`, type: "atom.folder" }), now, rig.bobId);
+          const idA = `0fa${String(i).padStart(5, "0")}`;
+          atomStmt.run(idA, sf, `${sfPath}/${idA}`, "FloodA", JSON.stringify({ name: "FloodA", type: "atom.file.markdown", text: "" }), now, rig.bobId);
+          nkStmt.run("flooda", idA);
+          const idB = `0fb${String(i).padStart(5, "0")}`;
+          atomStmt.run(idB, sf, `${sfPath}/${idB}`, "FloodB", JSON.stringify({ name: "FloodB", type: "atom.file.markdown", text: "" }), now, rig.bobId);
+          nkStmt.run("floodb", idB);
+          if (i < 10) {
+            const idR = `0rt${String(i).padStart(5, "0")}`;
+            atomStmt.run(idR, sf, `${sfPath}/${idR}`, "RealR2Target", JSON.stringify({ name: "RealR2Target", type: "atom.file.markdown", text: "" }), now, rig.bobId);
+            nkStmt.run("realr2target", idR);
+          }
+        }
+      })();
+      db.close();
+
+      const visTarget = await rig.kernel.create(
+        { parent_id: rig.sharedDir, doc: { name: "RealR2Target", type: "atom.file.markdown", text: "" } },
+        rig.aliceId,
+      );
+      const pair = [
+        await rig.kernel.create({ parent_id: rig.sharedDir, doc: { name: "FloodQuoter.md", type: "atom.file.markdown", text: "" } }, rig.aliceId),
+        await rig.kernel.create({ parent_id: rig.sharedDir, doc: { name: "Victim.md", type: "atom.file.markdown", text: "" } }, rig.aliceId),
+      ].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      await rig.kernel.update(pair[0]!.id, { doc: { ...pair[0]!.doc, text: '"FloodA" "FloodB"' } }, rig.aliceId);
+      const victimNote = pair[1]!;
+      await rig.kernel.update(victimNote.id, { doc: { ...victimNote.doc, text: 'See "RealR2Target".' } }, rig.aliceId);
+
+      // Also clear any save-time quote edge on `victimNote` and put `visTarget` in a separate folder from `victimNote`
+      // so `RealR2Target` actually resolves through global Round 2 (not local Tier 1a/1b).
+      const victimFolder = await rig.kernel.create(
+        { parent_id: rig.sharedDir, doc: { name: "VictimFolder", type: "atom.folder" } },
+        rig.aliceId,
+      );
+      await rig.kernel.move(victimNote.id, victimFolder.id, rig.aliceId);
+      await rig.kernel.applyBulkEdgeOps({
+        deleteEdges: [{ from_id: victimNote.id, kind: "quote", anchor_key: "realr2target", to_id: visTarget.id }],
+      });
+      const db2 = new Database(rig.dbPath!);
+      const prevRow = db2.query<{ id: string }, [string]>("select id from atom where id < ?1 order by id desc limit 1").get(pair[0]!.id);
+      const between = db2.query<{ n: number }, [string, string]>("select count(*) as n from atom where id >= ?1 and id <= ?2").get(pair[0]!.id, victimNote.id)!.n;
+      db2.close();
+      await rig.kernel.setLinkSweepState({ parser: "stale", cursor: prevRow?.id ?? "" });
+      const sliceLimit = Math.max(50, between);
+      let slices = 0;
+      for (;;) {
+        const res = await runLinkSweepSlice(rig.kernel, {
+          atomLimit: sliceLimit,
+          maxDocBytes: 8 * 1024 * 1024,
+          maxLinks: 2000,
+        });
+        slices++;
+        if (res === null || res.done) break;
+        if (slices > 200) throw new Error("sweep failed to terminate");
+      }
+      const victimQuotes = await rig.kernel.edgesFrom([victimNote.id], "quote");
+      expect(victimQuotes.some(e => e.to_id === visTarget.id)).toBe(true);
+    } finally {
+      await rig.cleanup();
+    }
+  }, 30_000);
+
   (PG_URL ? test : test.skip)("SQLite and PostgreSQL d4 parity (sweep, backfill, daily round, partial index)", async () => {
     const sq = await openRig("sqlite");
     const pg = await openRig("postgres");

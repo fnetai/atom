@@ -295,7 +295,8 @@ async function runParityScenario(rig: Rig) {
 
 describe("GR4, GR5, GR6, GR7 (d5): outgoing links, backlinks, and related", () => {
   test("outgoing links shape, backlinks newest-first + dedup + kind filter + validation, and related reasons/hub/leaf/trigger", async () => {
-    const rig = await openRig(newSqlite());
+    let nowMs = 1_700_000_000_000;
+    const rig = await openRig(newSqlite(), () => nowMs);
     try {
       const space = (await rig.ask("POST", "/api/v1/atoms", { session: rig.admin, body: { parent_id: null, doc: { name: "Space", type: "atom.folder" } } })).body as Atom;
       await rig.grantUser(space.id, rig.aliceId, rig.editorRole);
@@ -310,15 +311,74 @@ describe("GR4, GR5, GR6, GR7 (d5): outgoing links, backlinks, and related", () =
       // Closed outgoing target edge (simulates kept link to closed atom): absent identically to unresolved [[Missing]].
       await rig.kernel.applyEdgeDiff({ fromId: target.id, insertEdges: [{ kind: "link", anchor_key: "closed", to_id: closedTarget.id }] });
 
-      // Outgoing `/links`: exact `{ key, id, name, path, kind }`, NO `names`.
+      // Outgoing `/links`: `{ key, id, name, path, names, kind }`, clipped to highest readable place.
       const outRes = await rig.ask("GET", `/api/v1/atoms/${target.id}/links`, { session: rig.alice });
       expect(outRes.status).toBe(200);
       expect(outRes.body.more).toBe(false);
       expect(outRes.body.catching_up).toBeUndefined();
       expect(outRes.body.links).toEqual([
-        { key: "out1", id: out1.id, name: "Out1", path: [space.id, out1.id], kind: "link" },
+        {
+          key: "out1",
+          id: out1.id,
+          name: "Out1",
+          path: [space.id, out1.id],
+          names: ["Space", "Out1"],
+          kind: "link",
+        },
       ]);
-      expect("names" in outRes.body.links[0]).toBe(false);
+
+      // Closed ancestor's name must never appear in outgoing `/links` `names` (both unreadable ancestor
+      // omission and place-scoped token clipping to the highest readable place).
+      const secretAncestor = (await rig.ask("POST", "/api/v1/atoms", {
+        session: rig.admin,
+        body: { parent_id: rig.adminDir, doc: { name: "HiddenAncestorName", type: "atom.folder" } },
+      })).body as Atom;
+      const hiddenChild = (await rig.ask("POST", "/api/v1/atoms", {
+        session: rig.admin,
+        body: { parent_id: secretAncestor.id, doc: { name: "HiddenAncestorChild", type: "atom" } },
+      })).body as Atom;
+      await rig.grantUser(hiddenChild.id, rig.aliceId, rig.viewerRole);
+      const outerScope = (await rig.ask("POST", "/api/v1/atoms", {
+        session: rig.alice,
+        body: { parent_id: space.id, doc: { name: "OutsideScopeFolder", type: "atom.folder" } },
+      })).body as Atom;
+      const scopedChild = (await rig.ask("POST", "/api/v1/atoms", {
+        session: rig.alice,
+        body: { parent_id: outerScope.id, doc: { name: "ScopedChild", type: "atom" } },
+      })).body as Atom;
+      await rig.kernel.applyEdgeDiff({
+        fromId: target.id,
+        insertEdges: [
+          { kind: "link", anchor_key: "hiddenchild", to_id: hiddenChild.id },
+          { kind: "link", anchor_key: "scopedchild", to_id: scopedChild.id },
+        ],
+      });
+      const outHidden = await rig.ask("GET", `/api/v1/atoms/${target.id}/links?kind=link`, { session: rig.alice });
+      expect(outHidden.status).toBe(200);
+      expect(outHidden.body.links.some((l: any) => l.id === hiddenChild.id)).toBe(false);
+      expect(JSON.stringify(outHidden.body)).not.toContain("HiddenAncestorName");
+
+      const scopedTok = await rig.makeToken(rig.alice, ["atom.get"], [target.id, scopedChild.id]);
+      const outScoped = await rig.ask("GET", `/api/v1/atoms/${target.id}/links?kind=link`, { token: scopedTok });
+      expect(outScoped.status).toBe(200);
+      const scopedRow = outScoped.body.links.find((l: any) => l.id === scopedChild.id);
+      expect(scopedRow).toEqual({
+        key: "scopedchild",
+        id: scopedChild.id,
+        name: "ScopedChild",
+        path: [scopedChild.id],
+        names: ["ScopedChild"],
+        kind: "link",
+      });
+      expect(JSON.stringify(outScoped.body)).not.toContain("OutsideScopeFolder");
+      await rig.kernel.applyEdgeDiff({
+        fromId: target.id,
+        deleteEdges: [
+          { kind: "link", anchor_key: "hiddenchild", to_id: hiddenChild.id },
+          { kind: "link", anchor_key: "scopedchild", to_id: scopedChild.id },
+        ],
+      });
+      nowMs += 2_000;
 
       // Backlinks: dedup across anchor_key AND across kinds (`link` > `ref` > `trigger`), newest first.
       const first = (await rig.ask("POST", "/api/v1/atoms", { session: rig.alice, body: { parent_id: space.id, doc: { name: "First", type: "atom", text: "[[Target]] [[Target|Display]]" } } })).body as Atom;

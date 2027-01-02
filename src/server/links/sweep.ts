@@ -14,6 +14,12 @@ import { isTransientStoreError } from "../../kernel/failures";
 import { fold } from "../../kernel/fold";
 import type { Kernel, KernelReader, Place } from "../../kernel/kernel";
 import { extractLinks, type ParsedLink } from "../../kernel/links";
+import { extractQuotedTitles, type ParsedQuote } from "../../kernel/quotes";
+import {
+  extractSupersedesTargets,
+  SUPERSEDES_MAX_PER_ATOM,
+  type ParsedSupersedesTarget,
+} from "../../shared/supersedes";
 import type { Log } from "../serve";
 import { remembering } from "../types/read";
 import { collectRefTargets, collectTriggerTargets, makeTriggerLookupCtx, type RefRuleCache } from "./refs";
@@ -127,6 +133,7 @@ export async function runLinkSweepSlice(
     const existingAllEdges = await tx.edgesFrom(batchIds);
     const existingAllPending = await tx.pendingLinksFrom(batchIds);
     const baseCtx = await loadEligibility(tx);
+    const mdTypes = new Set(await tx.markdownTypeNames());
 
     const edgesByFrom = new Map<Id, EdgeRow[]>();
     const pendingByFrom = new Map<Id, Set<string>>();
@@ -138,7 +145,7 @@ export async function runLinkSweepSlice(
         edgesByFrom.set(e.from_id, list);
       }
       list.push(e);
-      if (e.kind === "link") existingTargetIds.add(e.to_id);
+      if (e.kind === "link" || e.kind === "quote" || e.kind === "supersedes") existingTargetIds.add(e.to_id);
     }
     for (const p of existingAllPending) {
       let set = pendingByFrom.get(p.from_id);
@@ -167,11 +174,17 @@ export async function runLinkSweepSlice(
       atom: Atom;
       text: string | null;
       parsed: ParsedLink[] | null;
+      parsedQuotes: ParsedQuote[] | null;
+      parsedSupersedes: ParsedSupersedesTarget[];
       effectiveBy: string | null;
       effectiveVia: string | null;
       needsBackfill: boolean;
       existingLinks: EdgeRow[];
       existingLinkByKey: Map<string, Id>;
+      existingQuotes: EdgeRow[];
+      existingQuoteByKey: Map<string, Id>;
+      existingSupersedes: EdgeRow[];
+      existingSupByKey: Map<string, Id>;
       existingPending: Set<string>;
     }
     const eligibleNotes: SweepNote[] = [];
@@ -190,11 +203,12 @@ export async function runLinkSweepSlice(
       const text = typeof atom.doc.text === "string" ? atom.doc.text : null;
       const auth = authors.get(atom.id);
       // Security invariant #1: strict SQL/JS `=== null` (NEVER falsy `!text_by`, so system `""` cannot be laundered).
+      // Textless notes never fall back to `updated_by` for link/supersedes resolution.
       const isNullAuthor = auth !== undefined && auth.text_by === null;
       const needsBackfill = text !== null && isNullAuthor;
       let effectiveBy: string | null = null;
       let effectiveVia: string | null = null;
-      if (auth !== undefined) {
+      if (auth !== undefined && text !== null) {
         if (isNullAuthor) {
           // Security invariants #2 & #3: copy `updated_via` verbatim with `updated_by`; null/empty becomes `("", null)`.
           effectiveBy = auth.updated_by !== null && auth.updated_by !== "" ? auth.updated_by : "";
@@ -210,25 +224,48 @@ export async function runLinkSweepSlice(
 
       const existingLinks: EdgeRow[] = [];
       const existingLinkByKey = new Map<string, Id>();
+      const existingQuotes: EdgeRow[] = [];
+      const existingQuoteByKey = new Map<string, Id>();
+      const existingSupersedes: EdgeRow[] = [];
+      const existingSupByKey = new Map<string, Id>();
       for (const e of existing) {
-        if (e.kind !== "link") continue;
-        existingLinks.push(e);
-        // Carry over old anchors by `fold(stored key)` when the target still exists and is eligible.
-        if (eligibleTargets.has(e.to_id)) {
-          const fk = fold(e.anchor_key);
-          if (!existingLinkByKey.has(fk)) existingLinkByKey.set(fk, e.to_id);
+        if (e.kind === "link") {
+          existingLinks.push(e);
+          if (eligibleTargets.has(e.to_id)) {
+            const fk = fold(e.anchor_key);
+            if (!existingLinkByKey.has(fk)) existingLinkByKey.set(fk, e.to_id);
+          }
+        } else if (e.kind === "quote") {
+          existingQuotes.push(e);
+          if (eligibleTargets.has(e.to_id)) {
+            const fk = fold(e.anchor_key);
+            if (!existingQuoteByKey.has(fk)) existingQuoteByKey.set(fk, e.to_id);
+          }
+        } else if (e.kind === "supersedes") {
+          existingSupersedes.push(e);
+          if (eligibleTargets.has(e.to_id)) {
+            const fk = fold(e.anchor_key);
+            if (!existingSupByKey.has(fk)) existingSupByKey.set(fk, e.to_id);
+          }
         }
       }
 
+      const isMd = mdTypes.has(atom.type);
       eligibleNotes.push({
         atom,
         text,
         parsed: text !== null ? extractLinks(text) : null,
+        parsedQuotes: text !== null && isMd ? extractQuotedTitles(text) : null,
+        parsedSupersedes: text !== null && isMd ? extractSupersedesTargets(atom.doc) : [],
         effectiveBy,
         effectiveVia,
         needsBackfill,
         existingLinks,
         existingLinkByKey,
+        existingQuotes,
+        existingQuoteByKey,
+        existingSupersedes,
+        existingSupByKey,
         existingPending: existingPend,
       });
     }
@@ -250,31 +287,56 @@ export async function runLinkSweepSlice(
     // Group notes eligible to resolve new links by valid live `(effectiveBy, effectiveVia)`.
     const groupByAuthor = new Map<string, SweepNote[]>();
     const desiredEdgesByNote = new Map<Id, Map<string, Id>>();
+    const desiredQuotesByNote = new Map<Id, Map<string, Id>>();
+    const desiredSupByNote = new Map<Id, Map<string, Id>>();
     const desiredPendingByNote = new Map<Id, Set<string>>();
 
     for (const n of eligibleNotes) {
       const desiredEdges = new Map<string, Id>();
+      const desiredQuotes = new Map<string, Id>();
+      const desiredSup = new Map<string, Id>();
       const desiredPending = new Set<string>();
       desiredEdgesByNote.set(n.atom.id, desiredEdges);
+      desiredQuotesByNote.set(n.atom.id, desiredQuotes);
+      desiredSupByNote.set(n.atom.id, desiredSup);
       desiredPendingByNote.set(n.atom.id, desiredPending);
 
-      if (n.parsed === null) continue;
-      // Always preserve valid existing anchors whose folded key still appears in the note text.
-      for (const link of n.parsed) {
-        if (desiredEdges.size >= EDGE_CAP_PER_KIND) break;
-        const kept = n.existingLinkByKey.get(link.key);
-        if (kept !== undefined && kept !== n.atom.id) {
-          desiredEdges.set(link.key, kept);
-        }
-      }
-      // Where the author exists (`text_by` not `""` and not `null`, and not a deleted user), record every
-      // unresolved key in the note's own text as waiting so disabled/expired/unauthorized authors link later on wake/daily round.
-      const queueUnresolvedAsPending = () => {
-        if (n.effectiveBy === null || n.effectiveBy === "" || n.parsed === null) return;
-        if (!authorInfo?.existingUsers.has(n.effectiveBy)) return;
+      if (n.parsed !== null) {
         for (const link of n.parsed) {
           if (desiredEdges.size >= EDGE_CAP_PER_KIND) break;
-          if (!desiredEdges.has(link.key)) desiredPending.add(link.key);
+          const kept = n.existingLinkByKey.get(link.key);
+          if (kept !== undefined && kept !== n.atom.id) {
+            desiredEdges.set(link.key, kept);
+          }
+        }
+      }
+      if (n.parsedQuotes !== null) {
+        for (const q of n.parsedQuotes) {
+          const kept = n.existingQuoteByKey.get(q.key);
+          if (kept !== undefined && kept !== n.atom.id) {
+            desiredQuotes.set(q.key, kept);
+          }
+        }
+      }
+      for (const s of n.parsedSupersedes) {
+        if (desiredSup.size >= SUPERSEDES_MAX_PER_ATOM) break;
+        const kept = n.existingSupByKey.get(s.key);
+        if (kept !== undefined && kept !== n.atom.id) {
+          desiredSup.set(s.key, kept);
+        }
+      }
+      const queueUnresolvedAsPending = () => {
+        if (n.effectiveBy === null || n.effectiveBy === "") return;
+        if (!authorInfo?.existingUsers.has(n.effectiveBy)) return;
+        if (n.parsed !== null) {
+          for (const link of n.parsed) {
+            if (desiredEdges.size >= EDGE_CAP_PER_KIND) break;
+            if (!desiredEdges.has(link.key)) desiredPending.add(link.key);
+          }
+        }
+        for (const s of n.parsedSupersedes) {
+          if (desiredSup.size >= SUPERSEDES_MAX_PER_ATOM) break;
+          if (!desiredSup.has(s.key)) desiredPending.add(s.key);
         }
       };
       if (n.effectiveBy === null || n.effectiveBy === "" || authorInfo === null) {
@@ -297,7 +359,23 @@ export async function runLinkSweepSlice(
     let linksBudgetUsed = 0;
     const nameEntries: NameLinkEntry[] = [];
     const nameEntryNotes: SweepNote[] = [];
-    const pathJobs: { note: SweepNote; asker: NonNullable<typeof authorInfo>["askerByAuthor"] extends Map<string, infer V> ? V : never; ctx: NonNullable<typeof authorInfo>["userCtx"]; links: ParsedLink[] }[] = [];
+    const nameEntryKind: ("link" | "supersedes")[] = [];
+    const quoteEligibleByNoteId = new Map<
+      Id,
+      {
+        note: SweepNote;
+        asker: NonNullable<typeof authorInfo>["askerByAuthor"] extends Map<string, infer V> ? V : never;
+        ctx: NonNullable<typeof authorInfo>["userCtx"];
+        authorKey: string;
+      }
+    >();
+    const pathJobs: {
+      note: SweepNote;
+      kind: "link" | "supersedes";
+      asker: NonNullable<typeof authorInfo>["askerByAuthor"] extends Map<string, infer V> ? V : never;
+      ctx: NonNullable<typeof authorInfo>["userCtx"];
+      links: ParsedLink[];
+    }[] = [];
 
     if (authorInfo !== null) {
       for (const [authorKey, list] of groupByAuthor) {
@@ -311,35 +389,70 @@ export async function runLinkSweepSlice(
             precheckedPerms: permsMap.get(n.atom.id) ?? new Set(),
             scopeCache,
           });
+          const desiredEdges = desiredEdgesByNote.get(n.atom.id)!;
+          const desiredQuotes = desiredQuotesByNote.get(n.atom.id)!;
+          const desiredSup = desiredSupByNote.get(n.atom.id)!;
+          const desiredPending = desiredPendingByNote.get(n.atom.id)!;
           if (!ok) {
-            const desiredEdges = desiredEdgesByNote.get(n.atom.id)!;
-            const desiredPending = desiredPendingByNote.get(n.atom.id)!;
-            for (const link of n.parsed!) {
-              if (desiredEdges.size >= EDGE_CAP_PER_KIND) break;
-              if (!desiredEdges.has(link.key)) desiredPending.add(link.key);
+            if (n.parsed !== null) {
+              for (const link of n.parsed) {
+                if (desiredEdges.size >= EDGE_CAP_PER_KIND) break;
+                if (!desiredEdges.has(link.key)) desiredPending.add(link.key);
+              }
+            }
+            for (const s of n.parsedSupersedes) {
+              if (desiredSup.size >= SUPERSEDES_MAX_PER_ATOM) break;
+              if (!desiredSup.has(s.key)) desiredPending.add(s.key);
             }
             continue;
           }
-          const desiredEdges = desiredEdgesByNote.get(n.atom.id)!;
-          const desiredPending = desiredPendingByNote.get(n.atom.id)!;
           const notePaths: ParsedLink[] = [];
-          for (const link of n.parsed!) {
-            if (desiredEdges.has(link.key)) continue;
-            if (desiredEdges.size + notePaths.length >= EDGE_CAP_PER_KIND) break;
-            if (linksBudgetUsed >= maxLinks) {
-              desiredPending.add(link.key);
-              continue;
-            }
-            linksBudgetUsed++;
-            if (link.isPath) {
-              notePaths.push(link);
-            } else {
-              nameEntries.push({ note: n.atom, link, asker, ctx, authorKey });
-              nameEntryNotes.push(n);
+          if (n.parsed !== null) {
+            for (const link of n.parsed) {
+              if (desiredEdges.has(link.key)) continue;
+              if (desiredEdges.size + notePaths.length >= EDGE_CAP_PER_KIND) break;
+              if (linksBudgetUsed >= maxLinks) {
+                desiredPending.add(link.key);
+                continue;
+              }
+              linksBudgetUsed++;
+              if (link.isPath) {
+                notePaths.push(link);
+              } else {
+                nameEntries.push({ note: n.atom, link, asker, ctx, authorKey });
+                nameEntryNotes.push(n);
+                nameEntryKind.push("link");
+              }
             }
           }
           if (notePaths.length > 0) {
-            pathJobs.push({ note: n, asker, ctx, links: notePaths });
+            pathJobs.push({ note: n, kind: "link", asker, ctx, links: notePaths });
+          }
+
+          const supPaths: ParsedLink[] = [];
+          for (const s of n.parsedSupersedes) {
+            if (desiredSup.has(s.key)) continue;
+            if (desiredSup.size + supPaths.length >= SUPERSEDES_MAX_PER_ATOM) break;
+            if (linksBudgetUsed >= maxLinks) {
+              desiredPending.add(s.key);
+              continue;
+            }
+            linksBudgetUsed++;
+            const asLink: ParsedLink = { key: s.key, target: s.target, isPath: s.isPath, kind: "wiki" };
+            if (s.isPath) {
+              supPaths.push(asLink);
+            } else {
+              nameEntries.push({ note: n.atom, link: asLink, asker, ctx, authorKey });
+              nameEntryNotes.push(n);
+              nameEntryKind.push("supersedes");
+            }
+          }
+          if (supPaths.length > 0) {
+            pathJobs.push({ note: n, kind: "supersedes", asker, ctx, links: supPaths });
+          }
+
+          if (n.parsedQuotes !== null && n.parsedQuotes.length > 0) {
+            quoteEligibleByNoteId.set(n.atom.id, { note: n, asker, ctx, authorKey });
           }
         }
       }
@@ -349,48 +462,179 @@ export async function runLinkSweepSlice(
       const resolved = await resolveNameLinksBatch(tx, nameEntries);
       for (let i = 0; i < nameEntries.length; i++) {
         const note = nameEntryNotes[i]!;
+        const kind = nameEntryKind[i]!;
         const key = nameEntries[i]!.link.key;
         const toId = resolved[i]!;
         const desiredEdges = desiredEdgesByNote.get(note.atom.id)!;
+        const desiredSup = desiredSupByNote.get(note.atom.id)!;
         const desiredPending = desiredPendingByNote.get(note.atom.id)!;
-        if (toId !== null && toId !== note.atom.id && desiredEdges.size < EDGE_CAP_PER_KIND) {
-          desiredEdges.set(key, toId);
+        if (kind === "link") {
+          if (toId !== null && toId !== note.atom.id && desiredEdges.size < EDGE_CAP_PER_KIND) {
+            desiredEdges.set(key, toId);
+          } else {
+            desiredPending.add(key);
+          }
         } else {
-          desiredPending.add(key);
+          if (toId === note.atom.id) {
+            // GR10: self-naming is ignored and must not be queued as pending.
+          } else if (toId !== null && desiredSup.size < SUPERSEDES_MAX_PER_ATOM) {
+            desiredSup.set(key, toId);
+          } else {
+            desiredPending.add(key);
+          }
+        }
+      }
+    }
+
+    // GR9: resolve quoted titles in `batchIds` order with their own per-slice budget so links/supersedes
+    // and cross-note Round-2 candidate overflows can never silently drop quotes past the sweep cursor.
+    let quoteCutoffId: Id | null = null;
+    if (quoteEligibleByNoteId.size > 0) {
+      const maxQuotes = maxLinks;
+      const quoteEntries: NameLinkEntry[] = [];
+      const quoteEntryNoteIds: Id[] = [];
+      let quoteNotesAdded = 0;
+      const batchIndexById = new Map<Id, number>();
+      for (let idx = 0; idx < batchIds.length; idx++) batchIndexById.set(batchIds[idx]!, idx);
+
+      for (let idx = 0; idx < batchIds.length; idx++) {
+        const id = batchIds[idx]!;
+        const item = quoteEligibleByNoteId.get(id);
+        if (item === undefined) continue;
+        const desiredQuotes = desiredQuotesByNote.get(id)!;
+        const uncached = item.note.parsedQuotes!.filter(q => !desiredQuotes.has(q.key));
+        if (uncached.length === 0) continue;
+        if (quoteNotesAdded > 0 && quoteEntries.length + uncached.length > maxQuotes) {
+          quoteCutoffId = batchIds[idx - 1]!;
+          break;
+        }
+        for (const q of uncached) {
+          quoteEntries.push({
+            note: item.note.atom,
+            link: { key: q.key, target: q.target, isPath: false, kind: "wiki" },
+            asker: item.asker,
+            ctx: item.ctx,
+            authorKey: item.authorKey,
+          });
+          quoteEntryNoteIds.push(id);
+        }
+        quoteNotesAdded++;
+      }
+
+      if (quoteEntries.length > 0) {
+        let quoteOverflow: number[] = [];
+        const quoteResolved = await resolveNameLinksBatch(tx, quoteEntries, {
+          onRound2Overflow: indices => {
+            quoteOverflow = [...indices];
+          },
+        });
+
+        if (quoteOverflow.length > 0) {
+          const overflowByNote = new Map<Id, number[]>();
+          for (const entryIdx of quoteOverflow) {
+            const nid = quoteEntryNoteIds[entryIdx]!;
+            let arr = overflowByNote.get(nid);
+            if (arr === undefined) {
+              arr = [];
+              overflowByNote.set(nid, arr);
+            }
+            arr.push(entryIdx);
+          }
+          const MAX_R2_RETRIES_PER_SLICE = 4;
+          let retriesDone = 0;
+          const orderedOverflowIds = batchIds.filter(id => overflowByNote.has(id));
+          for (const nid of orderedOverflowIds) {
+            if (quoteCutoffId !== null && nid > quoteCutoffId) break;
+            const noteIdx = batchIndexById.get(nid)!;
+            if (retriesDone >= MAX_R2_RETRIES_PER_SLICE) {
+              quoteCutoffId = batchIds[noteIdx - 1]!;
+              break;
+            }
+            retriesDone++;
+            const entryIndices = overflowByNote.get(nid)!;
+            const subEntries = entryIndices.map(k => quoteEntries[k]!);
+            let subOverflow: number[] = [];
+            const subRes = await resolveNameLinksBatch(tx, subEntries, {
+              onRound2Overflow: indices => {
+                subOverflow = [...indices];
+              },
+            });
+            for (let j = 0; j < entryIndices.length; j++) {
+              quoteResolved[entryIndices[j]!] = subRes[j]!;
+            }
+            if (subOverflow.length > 0 && subEntries.length > 1) {
+              // Single note itself overflowed Round 2 (bounded by `<= QUOTE_MAX_PER_ATOM = 64`):
+              // retry each overflow quote individually and rewind after this note so slice time stays bounded.
+              for (const subIdx of subOverflow) {
+                const oneRes = await resolveNameLinksBatch(tx, [subEntries[subIdx]!]);
+                quoteResolved[entryIndices[subIdx]!] = oneRes[0]!;
+              }
+              if (noteIdx < batchIds.length - 1) {
+                quoteCutoffId = nid;
+                break;
+              }
+            }
+          }
+        }
+
+        for (let i = 0; i < quoteEntries.length; i++) {
+          const nid = quoteEntryNoteIds[i]!;
+          if (quoteCutoffId !== null && nid > quoteCutoffId) continue;
+          const toId = quoteResolved[i]!;
+          // GR9: unmatched/ambiguous quoted titles are NEVER written to `atom_link_pending`.
+          if (toId !== null && toId !== nid) {
+            desiredQuotesByNote.get(nid)!.set(quoteEntries[i]!.link.key, toId);
+          }
         }
       }
     }
 
     for (const job of pathJobs) {
+      if (quoteCutoffId !== null && job.note.atom.id > quoteCutoffId) continue;
       const budget: LinkBudget = { looksUsed: 0 };
       const res = await resolvePathLinks(tx, job.asker, job.ctx, job.note.atom, job.links, budget);
-      const desiredEdges = desiredEdgesByNote.get(job.note.atom.id)!;
       const desiredPending = desiredPendingByNote.get(job.note.atom.id)!;
-      for (const [k, toId] of res.resolved) {
-        if (toId !== job.note.atom.id && desiredEdges.size < EDGE_CAP_PER_KIND) desiredEdges.set(k, toId);
+      if (job.kind === "link") {
+        const desiredEdges = desiredEdgesByNote.get(job.note.atom.id)!;
+        for (const [k, toId] of res.resolved) {
+          if (toId !== job.note.atom.id && desiredEdges.size < EDGE_CAP_PER_KIND) desiredEdges.set(k, toId);
+        }
+      } else {
+        const desiredSup = desiredSupByNote.get(job.note.atom.id)!;
+        for (const [k, toId] of res.resolved) {
+          if (toId !== job.note.atom.id && desiredSup.size < SUPERSEDES_MAX_PER_ATOM) desiredSup.set(k, toId);
+        }
       }
       for (const k of res.pending) desiredPending.add(k);
     }
 
-    // Diff `'link'` edges and pending rows for every eligible note.
+    // Diff `'link'`, `'quote'`, `'supersedes'` edges and pending rows for every eligible note up to `quoteCutoffId`.
+    const committedNotes =
+      quoteCutoffId !== null ? eligibleNotes.filter(n => n.atom.id <= quoteCutoffId!) : eligibleNotes;
+    const committedBackfillRows =
+      quoteCutoffId !== null ? backfillRows.filter(r => r.id <= quoteCutoffId!) : backfillRows;
     let resolvedCount = 0;
     let pendingCount = 0;
-    for (const n of eligibleNotes) {
-      const desiredEdges = desiredEdgesByNote.get(n.atom.id)!;
+    for (const n of committedNotes) {
+      const diffKind = (kind: EdgeKind, existing: readonly EdgeRow[], desired: ReadonlyMap<string, Id>) => {
+        const prevByKey = new Map<string, Id>();
+        for (const e of existing) {
+          prevByKey.set(e.anchor_key, e.to_id);
+          if (desired.get(e.anchor_key) !== e.to_id) {
+            deleteEdges.push({ from_id: n.atom.id, kind, anchor_key: e.anchor_key, to_id: e.to_id });
+          }
+        }
+        for (const [k, toId] of desired) {
+          if (prevByKey.get(k) !== toId) {
+            insertEdges.push({ from_id: n.atom.id, kind, anchor_key: k, to_id: toId });
+            resolvedCount++;
+          }
+        }
+      };
+      diffKind("link", n.existingLinks, desiredEdgesByNote.get(n.atom.id)!);
+      diffKind("quote", n.existingQuotes, desiredQuotesByNote.get(n.atom.id)!);
+      diffKind("supersedes", n.existingSupersedes, desiredSupByNote.get(n.atom.id)!);
       const desiredPending = desiredPendingByNote.get(n.atom.id)!;
-      const prevByKey = new Map<string, Id>();
-      for (const e of n.existingLinks) {
-        prevByKey.set(e.anchor_key, e.to_id);
-        if (desiredEdges.get(e.anchor_key) !== e.to_id) {
-          deleteEdges.push({ from_id: n.atom.id, kind: "link", anchor_key: e.anchor_key, to_id: e.to_id });
-        }
-      }
-      for (const [k, toId] of desiredEdges) {
-        if (prevByKey.get(k) !== toId) {
-          insertEdges.push({ from_id: n.atom.id, kind: "link", anchor_key: k, to_id: toId });
-          resolvedCount++;
-        }
-      }
       for (const k of n.existingPending) {
         if (!desiredPending.has(k)) deletePending.push({ from_id: n.atom.id, key: k });
       }
@@ -406,7 +650,7 @@ export async function runLinkSweepSlice(
     await remembering(tx, async () => {
       const refCache: RefRuleCache = new Map();
       const trigCtx = makeTriggerLookupCtx();
-      for (const n of eligibleNotes) {
+      for (const n of committedNotes) {
         const existing = edgesByFrom.get(n.atom.id) ?? [];
         const prevRef = new Set(existing.filter(e => e.kind === "ref").map(e => e.to_id));
         const prevTrig = new Set(existing.filter(e => e.kind === "trigger").map(e => e.to_id));
@@ -427,23 +671,25 @@ export async function runLinkSweepSlice(
       }
     });
 
-    await tx.backfillTextAuthors(backfillRows);
+    await tx.backfillTextAuthors(committedBackfillRows);
     await tx.applyBulkEdgeOps({ deleteEdges, insertEdges, deletePending, insertPending });
 
+    const effectiveHasMore = hasMore || quoteCutoffId !== null;
+    const effectiveCursor = quoteCutoffId !== null ? quoteCutoffId : nextCursor;
     if (opts.onlyId === undefined) {
-      if (hasMore) {
-        await tx.setLinkSweepState({ parser: sweepingMark, cursor: nextCursor });
+      if (effectiveHasMore) {
+        await tx.setLinkSweepState({ parser: sweepingMark, cursor: effectiveCursor });
       } else {
         await tx.setLinkSweepState({ parser: fingerprint, cursor: "" });
       }
     }
 
     return {
-      examined: batchIds.length,
-      backfilled: backfillRows.length,
+      examined: quoteCutoffId !== null ? batchIds.filter(id => id <= quoteCutoffId!).length : batchIds.length,
+      backfilled: committedBackfillRows.length,
       resolved: resolvedCount,
       pending: pendingCount,
-      done: !hasMore,
+      done: !effectiveHasMore,
       elapsedMs: performance.now() - t0,
     };
   });

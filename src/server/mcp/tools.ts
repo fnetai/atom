@@ -340,7 +340,7 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
       properties: {
         id: { type: "string", minLength: 1, maxLength: 255, description: "Target Atom ID." },
         limit: { type: "integer", minimum: 1, maximum: BACKLINKS_LIMIT_MAX, description: `Maximum backlinks to return (1 to ${BACKLINKS_LIMIT_MAX}, default ${BACKLINKS_LIMIT_DEFAULT}).` },
-        kind: { type: "string", enum: ["link", "ref", "trigger"], description: "Optional edge kind filter." },
+        kind: { type: "string", enum: ["link", "quote", "supersedes", "ref", "trigger"], description: "Optional edge kind filter." },
       },
       required: ["id"],
       additionalProperties: false,
@@ -350,7 +350,7 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
   },
   {
     name: "atom_related",
-    description: "List readable atoms related to a given Atom by 1–2 hops over visible link and ref edges, including outgoing links as why: \"links to\" unless beyond is true (2-step only). Requires atom.get and excludes settings/sign-in. Bounded by a separate 10/s rate limit and closed-answer budget.",
+    description: "List readable atoms related to a given Atom by 1–2 hops over visible link, quote, supersedes, ref, and shared-tag relations (GR5, GR8, GR9, GR10), including outgoing links as why: \"links to\" unless beyond is true (2-step and shared-tag only). Requires atom.get and excludes settings/sign-in. Bounded by a separate 10/s rate limit and closed-answer budget.",
     inputSchema: {
       type: "object",
       properties: {
@@ -871,8 +871,15 @@ export async function callTool(
       if (args.limit !== undefined && (typeof args.limit !== "number" || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > BACKLINKS_LIMIT_MAX)) {
         throw new JsonRpcError(-32602, `limit must be an integer between 1 and ${BACKLINKS_LIMIT_MAX}`);
       }
-      if (args.kind !== undefined && args.kind !== "link" && args.kind !== "ref" && args.kind !== "trigger") {
-        throw new JsonRpcError(-32602, "kind must be link, ref, or trigger");
+      if (
+        args.kind !== undefined &&
+        args.kind !== "link" &&
+        args.kind !== "quote" &&
+        args.kind !== "supersedes" &&
+        args.kind !== "ref" &&
+        args.kind !== "trigger"
+      ) {
+        throw new JsonRpcError(-32602, "kind must be link, quote, supersedes, ref, or trigger");
       }
       if (asker.scope.app !== undefined || !asker.scope.permissions.includes("atom.get")) {
         return toolDomainError("permission.denied", { permission: "atom.get" });
