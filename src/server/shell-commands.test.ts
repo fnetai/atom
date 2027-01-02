@@ -362,7 +362,7 @@ describe.skipIf(chrome === null)("SC7 commands in Search in Chrome", () => {
       const homeNewBtn = await p.evaluate<string>(`[...document.querySelectorAll('button')].find(b => b.textContent?.trim() === "New note")?.textContent?.trim() ?? ""`);
       expect(homeNewBtn).toBe("New note");
       await openFindBox(p);
-      expect(await p.evaluate<string>(`document.querySelector(".find-hint")?.textContent?.trim() ?? ""`)).toBe("Type > for commands");
+      expect(await p.evaluate<string>(`document.querySelector(".find-hint")?.textContent?.trim() ?? ""`)).toBe("Type > for commands, # for tags");
       await typeInFind(p, ">");
       expect(await p.until(`document.getElementById("find-group-cmd-create") !== null && document.getElementById("find-opt-cmd:avioos:stop-all-agents") !== null`)).toBe(true);
       const homeCmdTitles = await optionTitles(p);

@@ -134,6 +134,13 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.find-tag-count {
+  flex: none;
+  font-size: var(--text-small);
+  color: var(--soft);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 /* SC7: command rows on phones stay at least 44 px tall (matching UX3). */
 .find-results .row.option {
   min-height: var(--touch);
@@ -178,6 +185,9 @@
   color: var(--soft);
 }
 .find-hint-touch {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
   padding: var(--space-1) var(--space-2);
   border-top: 0;
   border-bottom: var(--hairline) solid var(--line);

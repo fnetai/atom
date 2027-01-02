@@ -236,7 +236,11 @@ export function InspectorLinks({ atomId }: InspectorLinksProps) {
                 key={item.id}
                 title={<bdi dir="auto">{plainShown(item.name)}</bdi>}
                 detail={joinDetail([
-                  item.via ? (
+                  item.why === "shares tag" && typeof item.tag === "string" && item.tag !== "" ? (
+                    <>
+                      Both tagged “<bdi dir="auto">{plainShown(item.tag)}</bdi>”
+                    </>
+                  ) : item.via ? (
                     <>
                       Via <bdi dir="auto">{plainShown(item.via.name)}</bdi>
                     </>

@@ -6,10 +6,10 @@ import type { Id } from "../../../contract/model";
 import { EDGE_CAP_PER_KIND, type EdgeKind } from "../../kernel/edges";
 import type { KernelReader, PlaceMeta } from "../../kernel/kernel";
 import { pickWinningTagDisplay, type TagSource } from "../../kernel/tags";
-import { scopeAllowsPlace } from "../activity/access";
 import type { Asker } from "../asker";
 import { openIncomingStreams } from "./streams";
 import { isLinkSweepCatchingUp } from "./sweep";
+import { countVisibleMarkdownNotesUpTo, isCommonTagCount } from "./tag-common";
 import {
   compareCodePoints,
   compareNewestThenId,
@@ -425,79 +425,16 @@ async function rankSharedTags(
   let visibleNotesTotal = knownVisibleNotes.size;
   let countTruncated = false;
   if (maxTagCount >= 2 && visibleNotesTotal < 2 * maxTagCount) {
-    const targetTotal = 2 * maxTagCount;
-    const mdTypes = await tx.markdownTypeNames();
-    const mdTypeSet = new Set(mdTypes);
-
-    // First scan caller's narrow scope (`placeIds` if place-scoped, else `own` directory).
-    const narrowRoots = ctx.placeIds !== undefined ? [...ctx.placeIds] : ctx.own !== undefined ? [ctx.own] : [];
-    if (narrowRoots.length > 0) {
-      const scan = await tx.scanPlacesAs(ctx.user, narrowRoots, {
-        permission: "atom.get",
-        order: "breadth",
-        limit: 2_000,
-        maxVisited: 2_000,
-        allow: place =>
-          (ctx.exact !== true || ctx.placeIds?.has(place.id) === true) &&
-          scopeAllowsPlace(ctx.scope, place, "atom.get"),
-      });
-      const mdCandidateIds = scan.places.filter(p => mdTypeSet.has(p.type) && !knownVisibleNotes.has(p.id)).map(p => p.id);
-      for (const rootId of narrowRoots) {
-        if (!knownVisibleNotes.has(rootId)) mdCandidateIds.push(rootId);
-      }
-      for (let i = 0; i < mdCandidateIds.length && knownVisibleNotes.size < targetTotal; i += LINK_KEYSET_PAGE) {
-        if (ctx.closedSeen.size >= ctx.closedBudget) {
-          countTruncated = true;
-          break;
-        }
-        const { visible, closedHit } = await ctx.filterVisible(mdCandidateIds.slice(i, i + LINK_KEYSET_PAGE));
-        for (const [id, meta] of visible) {
-          if (mdTypeSet.has(meta.type)) knownVisibleNotes.add(id);
-          if (knownVisibleNotes.size >= targetTotal) break;
-        }
-        if (closedHit) {
-          countTruncated = true;
-          break;
-        }
-      }
-      if (scan.truncated && knownVisibleNotes.size < targetTotal) countTruncated = true;
-    }
-
-    // For unbound callers, continue via bounded `atomIdsByTypesPage` until `2 * maxTagCount` visible notes are seen.
-    if (ctx.placeIds === undefined && !countTruncated && knownVisibleNotes.size < targetTotal) {
-      let afterId = "";
-      for (;;) {
-        if (ctx.closedSeen.size >= ctx.closedBudget) {
-          countTruncated = true;
-          break;
-        }
-        const page = await tx.atomIdsByTypesPage(mdTypes, afterId, LINK_KEYSET_PAGE);
-        if (page.length === 0) break;
-        afterId = page[page.length - 1]!;
-        const fresh = page.filter(id => !knownVisibleNotes.has(id));
-        if (fresh.length > 0) {
-          const { visible, closedHit } = await ctx.filterVisible(fresh);
-          for (const id of visible.keys()) {
-            knownVisibleNotes.add(id);
-            if (knownVisibleNotes.size >= targetTotal) break;
-          }
-          if (knownVisibleNotes.size >= targetTotal) break;
-          if (closedHit) {
-            countTruncated = true;
-            break;
-          }
-        }
-        if (page.length < LINK_KEYSET_PAGE) break;
-      }
-    }
-    visibleNotesTotal = knownVisibleNotes.size;
+    const counted = await countVisibleMarkdownNotesUpTo(tx, ctx, 2 * maxTagCount, knownVisibleNotes);
+    visibleNotesTotal = counted.total;
+    countTruncated = counted.truncated;
   }
 
   // Pick rarest non-neutral shared tag per visible candidate not already in hop1 or hop2.
   const bestByCand = new Map<Id, { meta: PlaceMeta; count: number; tagKey: string; display: string }>();
   for (const info of tagInfos) {
     if (info.count < 2) continue;
-    const isNeutral = !info.truncated && !countTruncated && info.count * 2 > visibleNotesTotal;
+    const isNeutral = isCommonTagCount(info.count, info.truncated, visibleNotesTotal, countTruncated);
     if (isNeutral) continue;
     const winningDisplay = pickWinningTagDisplay(info.spellings, info.targetDisplay);
     for (const [candId, meta] of info.others) {

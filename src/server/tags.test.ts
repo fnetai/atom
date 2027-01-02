@@ -300,12 +300,14 @@ async function runZeroOracleAndRelatedScenario(rig: Rig) {
   const slashNotes = await rig.ask("GET", `/api/v1/tags/notes?tag=${encodeURIComponent("home/boiler")}`, { session: rig.alice });
   expect(slashNotes.status).toBe(200);
   expect(slashNotes.body.tag).toBe("home/boiler");
+  expect(slashNotes.body.common).toBe(false);
   expect(slashNotes.body.notes.map((n: any) => n.id)).toEqual([a1.id]);
 
   // Hidden-only tag returns empty list and caller's own spelling (never "SecretCase").
   const secretNotes = await rig.ask("GET", "/api/v1/tags/notes?tag=secretcase", { session: rig.alice });
   expect(secretNotes.status).toBe(200);
   expect(secretNotes.body.tag).toBe("secretcase");
+  expect(secretNotes.body.common).toBe(false);
   expect(secretNotes.body.notes).toEqual([]);
 
   // Closed `under` folder returns non-oracle 404.
@@ -341,6 +343,45 @@ async function runZeroOracleAndRelatedScenario(rig: Rig) {
   expect(adminById.get(a1.id)).toMatchObject({ why: "shares tag", tag: "common" });
   expect(adminById.get(a3.id)).toMatchObject({ why: "shares tag", tag: "rare-pair" });
   expect(adminById.size).toBe(2);
+
+  // `common` strictly reflects visible markdown notes (matches Related >50% neutrality rule, checked
+  // right here while Alice has 4 visible notes and Admin has 10; stays false when budget ends).
+  const aliceCommon = await rig.atom.kernel.reading(tx =>
+    readTagNotes(tx, { user: rig.aliceId, how: "session" }, "common", { excludeSignIn: false }),
+  );
+  expect(aliceCommon.common).toBe(true); // 3 of 4 visible notes
+  const aliceHeating = await rig.atom.kernel.reading(tx =>
+    readTagNotes(tx, { user: rig.aliceId, how: "session" }, "heating", { excludeSignIn: false }),
+  );
+  expect(aliceHeating.common).toBe(false); // 2 of 4 visible notes (hidden 6 ignored!)
+  const adminHeating = await rig.atom.kernel.reading(tx =>
+    readTagNotes(tx, { user: rig.adminId, how: "session" }, "heating", { excludeSignIn: false }),
+  );
+  expect(adminHeating.common).toBe(true); // 8 of 10 visible notes for admin
+  const adminCommon = await rig.atom.kernel.reading(tx =>
+    readTagNotes(tx, { user: rig.adminId, how: "session" }, "common", { excludeSignIn: false }),
+  );
+  expect(adminCommon.common).toBe(false); // 3 of 10 visible notes for admin
+  const underCommon = await rig.atom.kernel.reading(tx =>
+    readTagNotes(tx, { user: rig.aliceId, how: "session" }, "common", { excludeSignIn: false, under: shared.id }),
+  );
+  expect(underCommon.common).toBe(true); // 3 of 4 visible notes under shared
+  const underHeating = await rig.atom.kernel.reading(tx =>
+    readTagNotes(tx, { user: rig.aliceId, how: "session" }, "heating", { excludeSignIn: false, under: shared.id }),
+  );
+  expect(underHeating.common).toBe(false); // 2 of 4 visible notes under shared
+  const httpCommon = await rig.ask("GET", "/api/v1/tags/notes?tag=heating", { session: rig.admin });
+  expect(httpCommon.status).toBe(200);
+  expect(httpCommon.body.common).toBe(true); // 8 of 10 visible notes for admin
+  const httpNotCommon = await rig.ask("GET", "/api/v1/tags/notes?tag=common", { session: rig.admin });
+  expect(httpNotCommon.status).toBe(200);
+  expect(httpNotCommon.body.common).toBe(false); // 3 of 10 visible notes for admin
+  await withLinkBounds({ visibleMax: 2 }, async () => {
+    const bounded = await rig.atom.kernel.reading(tx =>
+      readTagNotes(tx, { user: rig.aliceId, how: "session" }, "common", { excludeSignIn: false }),
+    );
+    expect(bounded.common).toBe(false);
+  });
 
   // 4. Rarest-tag tie-break: create note sharing both rare-pair (2) and common-ish? Use a new pair.
   await rig.makeNote(rig.alice, shared.id, "extra1.md", ["mid"]);

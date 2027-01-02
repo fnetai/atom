@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import {
   extractFrontmatterBlock,
   extractProperties,
+  extractTagChipItems,
   isQueriesListEntry,
   plainPropertyMultiline,
   plainPropertyText,
@@ -20,9 +21,12 @@ import {
   webPropertyHref,
   type PropertyEntry,
   type PropertyScalarItem,
+  type TagChipItem,
 } from "../../../apps/editor/properties";
+import { openFindTag } from "../find-tag-open";
 import { Button, Section } from "../ui/components";
 import { KeyValue } from "../ui/key-value";
+import { TagChip } from "../ui/tag-chip";
 import { saidDate, saidWhenFully } from "../when-fully";
 
 export interface InspectorPropertiesProps {
@@ -153,7 +157,7 @@ function ListChips({ items }: { items: readonly PropertyScalarItem[] }) {
     if (wrap === null) return;
     const measure = () => {
       const canRange = typeof document.createRange === "function";
-      for (const chip of wrap.querySelectorAll<HTMLElement>(".prop-chip")) {
+      for (const chip of wrap.querySelectorAll<HTMLElement>(".prop-chip, .tag-chip")) {
         const bdi = chip.querySelector("bdi");
         if (bdi === null) continue;
         let rects = bdi.getClientRects();
@@ -194,7 +198,7 @@ function ListChips({ items }: { items: readonly PropertyScalarItem[] }) {
       wrap.focus({ preventScroll: true });
       return;
     }
-    const chips = wrap.querySelectorAll<HTMLElement>(".prop-chip");
+    const chips = wrap.querySelectorAll<HTMLElement>(".prop-chip, .tag-chip");
     const chip = chips[pending];
     if (chip === undefined) return;
     pendingFocusIndexRef.current = null;
@@ -324,8 +328,121 @@ function QueriesList({ atomId, items }: { atomId: string; items: readonly Proper
   );
 }
 
+function TagChips({ items }: { items: readonly TagChipItem[] }) {
+  const [shownCount, setShownCount] = useState(() => Math.min(items.length, PROPERTY_LIST_CHIP_CAP));
+  const [expandedChars, setExpandedChars] = useState(false);
+  const chipsRef = useRef<HTMLDivElement>(null);
+  const pendingFocusIndexRef = useRef<number | "wrap" | null>(null);
+  const visible = items.slice(0, shownCount);
+  const remaining = items.length - visible.length;
+  const hasTruncated =
+    !expandedChars &&
+    visible.some(it => it.text.length > PROPERTY_CHIP_CHAR_CAP);
+
+  useLayoutEffect(() => {
+    const wrap = chipsRef.current;
+    if (wrap === null) return;
+    const measure = () => {
+      const canRange = typeof document.createRange === "function";
+      for (const chip of wrap.querySelectorAll<HTMLElement>(".prop-chip, .tag-chip")) {
+        const bdi = chip.querySelector("bdi");
+        if (bdi === null) continue;
+        let rects = bdi.getClientRects();
+        if (canRange) {
+          const range = document.createRange();
+          range.selectNodeContents(bdi);
+          rects = range.getClientRects();
+        }
+        let firstTop: number | null = null;
+        let wrapped = false;
+        for (let i = 0; i < rects.length; i++) {
+          const r = rects[i]!;
+          if (r.width === 0 && r.height === 0) continue;
+          const top = Math.round(r.top);
+          if (firstTop === null) firstTop = top;
+          else if (Math.abs(top - firstTop) > 1) {
+            wrapped = true;
+            break;
+          }
+        }
+        chip.dataset.wrapped = wrapped ? "1" : "";
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const obs = new ResizeObserver(measure);
+    obs.observe(wrap);
+    return () => obs.disconnect();
+  }, [shownCount, expandedChars]);
+
+  useEffect(() => {
+    const pending = pendingFocusIndexRef.current;
+    if (pending === null) return;
+    const wrap = chipsRef.current;
+    if (wrap === null) return;
+    if (pending === "wrap") {
+      pendingFocusIndexRef.current = null;
+      wrap.focus({ preventScroll: true });
+      return;
+    }
+    const chips = wrap.querySelectorAll<HTMLElement>(".prop-chip, .tag-chip");
+    const chip = chips[pending];
+    if (chip === undefined) return;
+    pendingFocusIndexRef.current = null;
+    const focusable = chip.matches("button") ? chip : chip.querySelector<HTMLElement>("a.prop-link, button");
+    (focusable ?? chip).focus({ preventScroll: true });
+  }, [shownCount, expandedChars]);
+
+  return (
+    <div class="prop-value-wrap">
+      <div ref={chipsRef} class="prop-chips" tabIndex={-1}>
+        {visible.map((entry, i) => {
+          if (entry.tag !== null) {
+            const shown = expandedChars ? entry.text : sliceChars(entry.text, PROPERTY_CHIP_CHAR_CAP).text;
+            const tag = entry.tag;
+            return (
+              <TagChip tag={tag} key={i} onPress={el => openFindTag(tag, el)}>
+                <bdi dir="auto">{shown}</bdi>
+              </TagChip>
+            );
+          }
+          if (entry.item !== undefined) {
+            return (
+              <span class="prop-chip" key={i} tabIndex={-1}>
+                <ScalarChip item={entry.item} capChars={!expandedChars} />
+              </span>
+            );
+          }
+          const shown = expandedChars ? entry.text : sliceChars(entry.text, PROPERTY_CHIP_CHAR_CAP).text;
+          return (
+            <span class="prop-chip" key={i} tabIndex={-1}>
+              <bdi dir="auto">{shown}</bdi>
+            </span>
+          );
+        })}
+      </div>
+      {remaining > 0 || hasTruncated ? (
+        <div class="prop-more-row">
+          <Button
+            kind="quiet"
+            onClick={() => {
+              pendingFocusIndexRef.current = remaining > 0 ? shownCount : "wrap";
+              setExpandedChars(true);
+              setShownCount(n => Math.min(items.length, n + PROPERTY_LIST_CHIP_STEP));
+            }}
+          >
+            {remaining > 0 ? `${remaining} more` : "Show more"}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function renderPropertyValue(entry: PropertyEntry, atomId: string) {
   if (isQueriesListEntry(entry)) return <QueriesList atomId={atomId} items={entry.value.items} />;
+  const tagItems = extractTagChipItems(entry);
+  if (tagItems !== null) return <TagChips items={tagItems} />;
   const val = entry.value;
   if (val.kind === "none") return <span class="kv-quiet"><bdi dir="auto">—</bdi></span>;
   if (val.kind === "tick") return <TickOrNo checked={val.checked} />;

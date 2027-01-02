@@ -12,6 +12,7 @@ import { RETIRE_MS } from "./opening-load";
 import { onPanesChanged } from "./panes";
 import { prefsLoaded, setShowProperties, showProperties } from "./prefs";
 import { classifyChunkFailure, registerStaleBuildHooks, updateReloadNeeded } from "./stale-build";
+import { openFindTag } from "./find-tag-open";
 import { asking, editFrameActive, finding, frameLeft, hasSpare, me, opened, registerFrameHooks, type App, type Opened, type OpenMode } from "./state";
 import { asWords } from "./wording";
 
@@ -19,6 +20,37 @@ import { asWords } from "./wording";
 export { RETIRE_MS };
 /** Maximum `show-properties` messages accepted from a single opening (FL19). */
 export const SHOW_PROPERTIES_CAP = 20;
+/** Maximum `tag-press` messages accepted from a single opening (GR8). */
+export const TAG_PRESS_CAP = 200;
+
+const FRAME_TAG_FORBIDDEN_RE =
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]|[\u{E0000}-\u{E007F}]/u;
+const FRAME_TAG_COMBINING_RE = /\p{M}/u;
+const frameTagUtf8 = new TextEncoder();
+
+/** Validates a tag sent from a built-in Markdown reader iframe before opening Search. */
+export function validateFrameTag(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length > 1024 || !raw.isWellFormed() || FRAME_TAG_FORBIDDEN_RE.test(raw)) return null;
+  let cleaned = raw.trim();
+  if (cleaned.startsWith("#")) cleaned = cleaned.slice(1).trim();
+  if (cleaned === "") return null;
+  const display = cleaned.normalize("NFC");
+  if (display === "" || FRAME_TAG_FORBIDDEN_RE.test(display)) return null;
+  let runMarks = 0;
+  let totalMarks = 0;
+  for (const ch of display) {
+    if (FRAME_TAG_COMBINING_RE.test(ch)) {
+      runMarks++;
+      totalMarks++;
+      if (runMarks > 30 || totalMarks > 64) return null;
+    } else {
+      runMarks = 0;
+    }
+  }
+  const len = frameTagUtf8.encode(display).byteLength;
+  if (len < 1 || len > 64) return null;
+  return display;
+}
 
 interface FrameEntry {
   frame: string;
@@ -37,6 +69,7 @@ interface FrameEntry {
   pendingProps: Record<string, unknown> | null;
   retireTimer: ReturnType<typeof setTimeout> | null;
   showPropCount: number;
+  tagPressCount: number;
 }
 
 let shown: FrameEntry | null = null;
@@ -387,6 +420,24 @@ function onWindowMessage(event: MessageEvent): void {
     }
     return;
   }
+  if (event.data?.atom === "tag-press") {
+    if (
+      entry === shown &&
+      entry.builtin &&
+      entry.delivered &&
+      entry.loads === 1 &&
+      entry.mode === "read" &&
+      entry.atomType === "atom.file.markdown" &&
+      entry.tagPressCount < TAG_PRESS_CAP
+    ) {
+      entry.tagPressCount++;
+      const tag = validateFrameTag(event.data.tag);
+      if (tag !== null) {
+        openFindTag(tag, null, focusShownTag);
+      }
+    }
+    return;
+  }
   if (event.data?.atom !== "frame" || event.ports.length !== 1) return;
   const port = event.ports[0]!;
   if (entry.state === "retiring") {
@@ -458,6 +509,7 @@ function createIframeEntry(
     pendingProps: init.pendingProps,
     retireTimer: null,
     showPropCount: 0,
+    tagPressCount: 0,
   };
   applyState(entry);
   // SH8: attach load listener, set src, THEN appendChild (no spurious about:blank load).
@@ -639,6 +691,7 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
     adopted.builtin = isBuiltin;
     adopted.mode = open.mode;
     adopted.showPropCount = 0;
+    adopted.tagPressCount = 0;
     adopted.el.title = title;
     setShown(adopted);
     applyState(adopted);
@@ -860,6 +913,32 @@ export function focusShownWikiLink(): void {
   if (document.activeElement === shown.el) {
     try {
       shown.el.contentWindow?.postMessage({ atom: "wiki-link-focus" }, "*");
+    } catch {
+      // ignore cross-frame post failure
+    }
+  }
+}
+
+/** Returns keyboard focus to the last pressed tag chip button inside the active built-in Markdown reader frame. */
+export function focusShownTag(): void {
+  if (typeof document === "undefined") return;
+  if (document.querySelector("dialog[open]") !== null) return;
+  if (finding.value || asking.value !== null) return;
+  if (
+    shown === null ||
+    !shown.builtin ||
+    !shown.delivered ||
+    shown.loads !== 1 ||
+    shown.mode !== "read" ||
+    shown.atomType !== "atom.file.markdown" ||
+    !shown.el.isConnected
+  ) {
+    return;
+  }
+  shown.el.focus({ preventScroll: true });
+  if (document.activeElement === shown.el) {
+    try {
+      shown.el.contentWindow?.postMessage({ atom: "tag-focus" }, "*");
     } catch {
       // ignore cross-frame post failure
     }

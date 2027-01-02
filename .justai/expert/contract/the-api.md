@@ -259,7 +259,7 @@ and decides what of the answer is shown.
 | `GET /api/v1/atoms/:id/backlinks` | what links to the atom: `?limit=` 1 to 100 (50), `?kind=` (`GR4`) | the same |
 | `GET /api/v1/atoms/:id/related` | related atoms and why: `?limit=` 1 to 50 (20), `?beyond=true` (`GR5`, `GR8`: includes `why: "shares tag"` with visible winning `tag`) | the same |
 | `GET /api/v1/tags` | visible-only tags with visible counts: `?prefix=`, `?limit=` 1 to 100 (50), `?under=` (`GR8` in `the-meaning-and-relations.md`) | `atom.get`; no guest, no app token |
-| `GET /api/v1/tags/notes` | visible-only notes carrying a tag: `?tag=` (required), `?limit=` 1 to 100 (50), `?under=` (`GR8`) | the same |
+| `GET /api/v1/tags/notes` | visible-only notes carrying a tag: `?tag=` (required), `?limit=` 1 to 100 (50), `?under=` (`GR8`; includes `common: boolean` when on more than half of visible markdown notes within bounds) | the same |
 | `GET /api/v1/system/meaning` | Search by meaning state: non-administrators get `{ enabled, disclosure, notice_pending }`; administrators also get config/status fields (never API keys; `SM11`) | session (`A34`; `Origin: null` refused pre-auth per `W13`) |
 | `POST /api/v1/system/meaning/probe` | probes literal `http://127.0.0.1:11434` `/api/tags` and `/api/show` (`SM11`) | active administrator session with guard (`W11`; `Origin: null` refused pre-auth per `W13`) |
 | `POST /api/v1/system/meaning` | `enable_local_ollama` (no password), `enable_typed` (`A27` proof), `rebuild`, `retry`, `disable` (no password; `SM11`, `SM12`); single-flight `409 meaning.busy` checked before proof | active administrator session with guard (`W11`; `A27` proof for `enable_typed`; `Origin: null` refused pre-auth per `W13`) |

@@ -36,6 +36,7 @@ import { DIRECTORY, iconKindOf, kindLabelOf } from "../kinds";
 import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
 import { atomsView, showSystemAtoms } from "../prefs";
+import { takeFindTagOpen } from "../find-tag-open";
 import { apps, atomsBin, atomsOpen, chosenApp, chosenAtom, chosenId, closeFind, focusApp, me, place, seeking, sheetOpener, stopAllOpen, takeBeforeFind, way, type App } from "../state";
 import { ActivityIcon, AtomKindIcon, AtomsIcon, Banner, Button, HomeIcon, IconButton, SearchIcon, Section, SettingsIcon, SitesIcon, Waiting, WaitingIcon } from "../ui/components";
 import { FolderIcon } from "../ui/folder-icon";
@@ -46,7 +47,37 @@ import { AppIcon, BinIcon, CloseIcon, VaultIcon } from "../ui/icons";
 import { finePointer } from "../ui/atoms-layout";
 import { atomsWide, rail, sideBar } from "../ui/layout";
 import { said } from "../words";
+import { saidWhen } from "../when";
 import { asWords } from "../wording";
+
+interface TagCountRow {
+  tag: string;
+  tag_key: string;
+  count: number;
+}
+
+interface TagNoteRow {
+  id: string;
+  name: string;
+  type: string;
+  path: string[];
+  names: string[];
+  updated_at: string;
+}
+
+interface SelectedTagState {
+  tag: string;
+  fromChip: boolean;
+  prevQuery: string;
+  prevKey: string | null;
+}
+
+const TAG_MORE_NOTE = "There are more tags. Type to narrow the list.";
+const TAG_COMMON_NOTE = "Used on most notes here, so it does not link notes automatically.";
+const TAG_NOTES_MORE_NOTE = "More notes have this tag.";
+const TAG_QUERY_FORBIDDEN_RE =
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]|[\u{E0000}-\u{E007F}]/u;
+const tagUtf8 = new TextEncoder();
 
 interface SearchAtom {
   id: string;
@@ -71,6 +102,8 @@ type FindGroup =
   | "inside"
   | "everywhere"
   | "meaning"
+  | "tags"
+  | "tag-notes"
   | "cmd-atom"
   | "cmd-create"
   | "cmd-view"
@@ -225,7 +258,11 @@ function shortcutNode(shortcut: CommandShortcut | undefined): ComponentChildren 
 }
 
 export function Find() {
-  const [query, setQuery] = useState("");
+  const [initialTag] = useState(() => takeFindTagOpen());
+  const [query, setQuery] = useState(() => (initialTag !== null ? `#${initialTag.tag}` : ""));
+  const [selectedTag, setSelectedTag] = useState<SelectedTagState | null>(() =>
+    initialTag !== null ? { tag: initialTag.tag, fromChip: true, prevQuery: "#", prevKey: null } : null,
+  );
   const [attempt, setAttempt] = useState(0);
   // SC7, LV6: freeze the apps list and command context when ⌘K opens so live updates never shift targets under the cursor.
   // If Search opens on Atoms while the folder is still loading (`seeking` or both `way` and `targets` empty), follow the folder until
@@ -265,6 +302,15 @@ export function Find() {
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; retryable: boolean } | null>(null);
+  const [tagList, setTagList] = useState<TagCountRow[]>([]);
+  const [tagListMore, setTagListMore] = useState(false);
+  const [tagNotes, setTagNotes] = useState<TagNoteRow[]>([]);
+  const [tagNotesTag, setTagNotesTag] = useState("");
+  const [tagNotesMore, setTagNotesMore] = useState(false);
+  const [tagNotesCommon, setTagNotesCommon] = useState(false);
+  const [tagBusy, setTagBusy] = useState(false);
+  const [tagError, setTagError] = useState<{ text: string; retryable: boolean } | null>(null);
+  const [tagLoadedFor, setTagLoadedFor] = useState<string | null>(null);
   // SM5b: separate second request for "Close in meaning" (~500 ms pause, 5 s timeout, silent on off/unavailable/catching_up).
   const [meaningAnswer, setMeaningAnswer] = useState<Pick<QueryAnswerShape, "meaning" | "calibrated" | "passages"> | null>(null);
   const [meaningFor, setMeaningFor] = useState("");
@@ -281,6 +327,7 @@ export function Find() {
   const inputRef = useRef<HTMLInputElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const beforeRef = useRef<HTMLElement | null>(null);
+  const returnFocusRef = useRef<(() => void) | null>(null);
   const navigatedRef = useRef(false);
 
   const dismiss = () => {
@@ -289,7 +336,9 @@ export function Find() {
 
   // Focus the input synchronously on mount; restore focus after unmount clears `inert` on `.shell` (SC6).
   useLayoutEffect(() => {
-    beforeRef.current = takeBeforeFind() ?? (document.activeElement as HTMLElement | null);
+    const takenBefore = takeBeforeFind();
+    beforeRef.current = initialTag?.opener ?? takenBefore ?? (document.activeElement as HTMLElement | null);
+    returnFocusRef.current = initialTag?.onReturnFocus ?? null;
     inputRef.current?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -302,10 +351,12 @@ export function Find() {
     return () => {
       window.removeEventListener("keydown", onKey);
       const before = beforeRef.current;
+      const onReturn = returnFocusRef.current;
       if (!navigatedRef.current) {
         setTimeout(() => {
           if (navigatedRef.current) return;
-          if (before !== null && before.isConnected) before.focus();
+          if (onReturn !== null) onReturn();
+          else if (before !== null && before.isConnected) before.focus();
           else focusViewTitle();
         });
       }
@@ -387,28 +438,124 @@ export function Find() {
 
   const trimmed = query.trim();
   const commandOnly = trimmed.startsWith(">");
+  const tagMode = !commandOnly && trimmed.startsWith("#");
+  const tagInput = tagMode ? trimmed.slice(1).trim() : "";
   const commandQuery = commandOnly ? trimmed.slice(1).trim() : trimmed;
   const focusedFolder = snapshot.focusedFolder;
   const liveFocusedFolder = focusShown.value ? focusedAtomOn(way.value) : null;
-  const atomsHeld = trimmed !== "" && !commandOnly && !commandsLoaded && !atomsHeldDone;
+  const atomsHeld = trimmed !== "" && !commandOnly && !tagMode && !commandsLoaded && !atomsHeldDone;
 
   // SC7: hold atom rows up to 500 ms after search answers if commands have not arrived yet, so late
   // commands never push rows down under a finger tapping an atom.
   useEffect(() => {
-    if (commandsLoaded || commandOnly || trimmed === "" || foundFor !== trimmed) {
+    if (commandsLoaded || commandOnly || tagMode || trimmed === "" || foundFor !== trimmed) {
       setAtomsHeldDone(false);
       return;
     }
     if (atomsHeldDone) return;
     const t = setTimeout(() => setAtomsHeldDone(true), 500);
     return () => clearTimeout(t);
-  }, [commandsLoaded, commandOnly, trimmed, foundFor, atomsHeldDone]);
+  }, [commandsLoaded, commandOnly, tagMode, trimmed, foundFor, atomsHeldDone]);
   const firstInId = liveFocusedFolder?.id ?? null;
   const [foundFolderName, setFoundFolderName] = useState<string | null>(null);
 
-  // SC7, SR11-SR13: search atoms via POST /api/v1/search after 120 ms rest, skipped entirely in `>` command-only mode.
+  // GR8: fetch tag list or tagged notes when Search starts with `#` (skips /api/v1/search and /api/v1/query).
   useEffect(() => {
-    if (trimmed === "" || commandOnly) {
+    if (!tagMode) {
+      setTagList([]);
+      setTagListMore(false);
+      setTagNotes([]);
+      setTagNotesTag("");
+      setTagNotesMore(false);
+      setTagNotesCommon(false);
+      setTagBusy(false);
+      setTagError(null);
+      setTagLoadedFor(null);
+      return;
+    }
+    const targetTag = selectedTag?.tag ?? null;
+    const rawCheck = targetTag ?? tagInput;
+    if (
+      !rawCheck.isWellFormed() ||
+      TAG_QUERY_FORBIDDEN_RE.test(rawCheck) ||
+      tagUtf8.encode(rawCheck).byteLength > 64
+    ) {
+      setTagList([]);
+      setTagListMore(false);
+      setTagNotes([]);
+      setTagNotesMore(false);
+      setTagNotesCommon(false);
+      setTagBusy(false);
+      setTagLoadedFor(null);
+      setTagError({ text: said("input.invalid"), retryable: false });
+      return;
+    }
+    let gone = false;
+    let controller: AbortController | null = null;
+    const who = me.value?.id ?? null;
+    const loadKey = targetTag !== null ? `notes:${targetTag}` : `list:${tagInput}`;
+    setTagBusy(true);
+    setTagError(null);
+    const delay = attempt > 0 || targetTag !== null || tagInput === "" ? 0 : DEBOUNCE_MS;
+    const timer = setTimeout(() => {
+      const ac = new AbortController();
+      controller = ac;
+      if (targetTag !== null) {
+        const url = `/api/v1/tags/notes?tag=${encodeURIComponent(targetTag)}&limit=50`;
+        void api<{ tag: string; notes: TagNoteRow[]; more: boolean; common?: boolean }>(url, { signal: ac.signal }).then(res => {
+          if (gone || ac.signal.aborted || res.aborted || me.value === null || me.value.id !== who) return;
+          setTagBusy(false);
+          setTagLoadedFor(loadKey);
+          if (res.ok && res.data !== null) {
+            setTagNotes(res.data.notes);
+            setTagNotesTag(res.data.tag);
+            setTagNotesMore(res.data.more === true);
+            setTagNotesCommon(res.data.common === true);
+            setTagError(null);
+          } else {
+            setTagNotes([]);
+            setTagNotesMore(false);
+            setTagNotesCommon(false);
+            setTagError({
+              text: said((res.data as { error?: string } | null)?.error),
+              retryable: res.status === 0 || res.status === 429 || res.status >= 500,
+            });
+          }
+        });
+      } else {
+        const url =
+          tagInput === ""
+            ? "/api/v1/tags?limit=50"
+            : `/api/v1/tags?prefix=${encodeURIComponent(tagInput)}&limit=50`;
+        void api<{ tags: TagCountRow[]; more: boolean }>(url, { signal: ac.signal }).then(res => {
+          if (gone || ac.signal.aborted || res.aborted || me.value === null || me.value.id !== who) return;
+          setTagBusy(false);
+          setTagLoadedFor(loadKey);
+          if (res.ok && res.data !== null) {
+            setTagList(res.data.tags);
+            setTagListMore(res.data.more === true);
+            setTagError(null);
+          } else {
+            setTagList([]);
+            setTagListMore(false);
+            setTagError({
+              text: said((res.data as { error?: string } | null)?.error),
+              retryable: res.status === 0 || res.status === 429 || res.status >= 500,
+            });
+          }
+        });
+      }
+    }, delay);
+    return () => {
+      gone = true;
+      clearTimeout(timer);
+      controller?.abort();
+    };
+  }, [tagMode, tagInput, selectedTag, attempt]);
+
+  // SC7, SR11-SR13: search atoms via POST /api/v1/search after 120 ms rest, skipped entirely in `>` and `#` modes.
+  useEffect(() => {
+    if (trimmed === "" || commandOnly || tagMode) {
       setFoundAtoms([]);
       setFoundInside(null);
       setFoundPartial(false);
@@ -489,11 +636,11 @@ export function Find() {
       clearTimeout(timer);
       controller?.abort();
     };
-  }, [trimmed, commandOnly, attempt, firstInId]);
+  }, [trimmed, commandOnly, tagMode, attempt, firstInId]);
 
   // SC7: announce the partial fallback sentence about 1 second after typing settles, once per partial run.
   useEffect(() => {
-    if (!foundPartial || commandOnly || trimmed === "") {
+    if (!foundPartial || commandOnly || tagMode || trimmed === "") {
       setAnnouncedPartial("");
       return;
     }
@@ -523,6 +670,7 @@ export function Find() {
     if (
       trimmed === "" ||
       commandOnly ||
+      tagMode ||
       trimmed.length > 100 ||
       /[\u0000-\u001f\u007f]/.test(trimmed) ||
       meaningKnownOff
@@ -588,20 +736,20 @@ export function Find() {
       if (timeoutTimer !== null) clearTimeout(timeoutTimer);
       controller?.abort();
     };
-  }, [trimmed, commandOnly, attempt, meaningKnownOff]);
+  }, [trimmed, commandOnly, tagMode, attempt, meaningKnownOff]);
 
   const wordIds = useMemo(
     () => (foundFor === trimmed ? new Set(foundAtoms.map(atom => atom.id)) : new Set<string>()),
     [foundAtoms, foundFor, trimmed],
   );
   const meaningHits: QueryPassageHit[] = useMemo(() => {
-    if (trimmed === "" || commandOnly || foundFor !== trimmed || meaningFor !== trimmed) return [];
+    if (trimmed === "" || commandOnly || tagMode || foundFor !== trimmed || meaningFor !== trimmed) return [];
     return pickMeaningHits(meaningAnswer, wordIds);
-  }, [trimmed, commandOnly, foundFor, meaningFor, meaningAnswer, wordIds]);
+  }, [trimmed, commandOnly, tagMode, foundFor, meaningFor, meaningAnswer, wordIds]);
 
   // SM5b: announce once per query when meaning hits are settled alongside (or after) word hits.
   useEffect(() => {
-    if (trimmed === "" || commandOnly || busy || atomsHeld || foundFor !== trimmed || meaningFor !== trimmed) return;
+    if (trimmed === "" || commandOnly || tagMode || busy || atomsHeld || foundFor !== trimmed || meaningFor !== trimmed) return;
     if (meaningHits.length === 0) {
       setAnnouncedMeaning("");
       return;
@@ -618,8 +766,12 @@ export function Find() {
   const folded = foldLocal(trimmed);
   const myDir = me.value?.directory ?? null;
   const knownApps = frozenApps ?? [];
+  const activeTagLoadKey = selectedTag !== null ? `notes:${selectedTag.tag}` : `list:${tagInput}`;
+  const tagSettled = tagMode && tagLoadedFor === activeTagLoadKey;
   const userDirs =
-    foundAtoms.some(atom => atom.path.length > 1) || meaningHits.some(hit => hit.path.length > 1)
+    foundAtoms.some(atom => atom.path.length > 1) ||
+    meaningHits.some(hit => hit.path.length > 1) ||
+    (tagSettled && tagNotes.some(note => note.path.length > 1))
       ? userDirectoriesId()
       : null;
 
@@ -644,7 +796,53 @@ export function Find() {
   // - `>` prefix: wait until commandsLoaded before showing any groups or choosing anything
   // - Words typed: Places, Commands, Apps, Atoms (or focused folder + Everywhere else)
   const items: FindItem[] = [];
-  if (commandOnly) {
+  if (tagMode) {
+    if (selectedTag !== null) {
+      if (tagSettled) {
+        for (const note of tagNotes) {
+          const wayText = atomWay(note, userDirs);
+          const kindWord = kindLabelOf({ id: note.id, name: note.name, type: note.type });
+          const when = saidWhen(note.updated_at);
+          items.push({
+            key: `tagnote:${note.id}`,
+            group: "tag-notes",
+            title: <bdi dir="auto">{plainShown(atomTitle(note))}</bdi>,
+            detail: (
+              <>
+                {kindWord}
+                {wayText ? (
+                  <>
+                    {" · "}
+                    {wayText}
+                  </>
+                ) : null}
+                {when ? ` · ${when}` : null}
+              </>
+            ),
+            icon: <AtomKindIcon kind={iconKindOf({ id: note.id, name: note.name, type: note.type })} />,
+            focusMode: "own",
+            open: () => go({ place: "atoms", id: note.id }),
+          });
+        }
+      }
+    } else {
+      for (const row of tagList) {
+        items.push({
+          key: `tag:${row.tag_key}`,
+          group: "tags",
+          title: <bdi dir="auto">{plainShown(row.tag)}</bdi>,
+          focusMode: "own",
+          open: () => {
+            setAttempt(0);
+            setSelectedTag({ tag: row.tag, fromChip: false, prevQuery: query, prevKey: `tag:${row.tag_key}` });
+            setQuery(`#${row.tag}`);
+            chooseFirst();
+            inputRef.current?.focus();
+          },
+        });
+      }
+    }
+  } else if (commandOnly) {
     if (commandsLoaded) {
       for (const cmd of allCommands) {
         if (matchesCommand(cmd, commandQuery, true)) {
@@ -846,6 +1044,10 @@ export function Find() {
   };
 
   const choose = (item: FindItem) => {
+    if (item.group === "tags") {
+      item.open(beforeRef.current);
+      return;
+    }
     const opener = beforeRef.current;
     const mode = item.focusMode ?? "own";
     if (mode === "sheet") {
@@ -885,9 +1087,35 @@ export function Find() {
     }
   };
 
+  const shownTagHeading =
+    selectedTag !== null
+      ? tagSettled && tagNotesTag !== ""
+        ? tagNotesTag
+        : selectedTag.tag
+      : "";
+  const goBackFromTag = () => {
+    if (selectedTag === null) return;
+    if (selectedTag.fromChip) {
+      dismiss();
+      return;
+    }
+    const prevQuery = selectedTag.prevQuery;
+    const prevKey = selectedTag.prevKey;
+    setAttempt(0);
+    setSelectedTag(null);
+    setQuery(prevQuery);
+    how.current = "keys";
+    setChosen(prevKey);
+    inputRef.current?.focus();
+  };
+  const tagCountByKey = new Map(tagList.map(r => [`tag:${r.tag_key}`, r.count]));
   const atomGroupLabel = atomCmds[0]?.groupTitleNode ?? atomCmds[0]?.groupTitle ?? "This atom";
   const insideName = foundFolderName ?? (focusedFolder !== null ? plainShown(nameOf(focusedFolder)) : null);
-  const groupDefs: ReadonlyArray<readonly [FindGroup, ComponentChildren]> = commandOnly
+  const groupDefs: ReadonlyArray<readonly [FindGroup, ComponentChildren]> = tagMode
+    ? selectedTag !== null
+      ? [["tag-notes", <>Tagged “<bdi dir="auto">{plainShown(shownTagHeading)}</bdi>”</>]]
+      : [["tags", "Tags"]]
+    : commandOnly
     ? [
         ["cmd-atom", atomGroupLabel],
         ["cmd-create", GROUP_LABELS.create],
@@ -920,11 +1148,18 @@ export function Find() {
   }
 
   const firstAtomGroupId = groups.find(g => isAtomGroup(g.id))?.id ?? null;
+  const activeBusy = tagMode ? tagBusy : busy;
+  const activeError = tagMode ? tagError : error;
 
   return (
     <div class="find-scrim" onClick={event => event.target === event.currentTarget && dismiss()}>
       <div class="find-box" role="dialog" aria-modal="true" aria-label="Search" ref={boxRef}>
         <div class="find-bar">
+          {tagMode && selectedTag !== null ? (
+            <Button kind="quiet" onClick={goBackFromTag}>
+              Back
+            </Button>
+          ) : null}
           <div class="find-field">
             <SearchIcon />
             <input
@@ -948,6 +1183,9 @@ export function Find() {
               onInput={event => {
                 const typed = (event.target as HTMLInputElement).value;
                 setAttempt(0);
+                if (selectedTag !== null && typed.trim() !== `#${selectedTag.tag}`) {
+                  setSelectedTag(null);
+                }
                 if (typed.trim() !== trimmed) chooseFirst();
                 setQuery(typed);
               }}
@@ -958,6 +1196,7 @@ export function Find() {
                 label="Clear search"
                 onClick={() => {
                   setAttempt(0);
+                  setSelectedTag(null);
                   chooseFirst();
                   setQuery("");
                   inputRef.current?.focus();
@@ -971,7 +1210,7 @@ export function Find() {
             Cancel
           </Button>
         </div>
-        {!busy && trimmed === "" && !snapshot.showShortcuts ? (
+        {!activeBusy && trimmed === "" && !snapshot.showShortcuts ? (
           <div class="find-hint find-hint-touch">
             <Button
               kind="quiet"
@@ -983,11 +1222,21 @@ export function Find() {
             >
               Commands
             </Button>
+            <Button
+              kind="quiet"
+              onClick={() => {
+                chooseFirst();
+                setQuery("#");
+                inputRef.current?.focus();
+              }}
+            >
+              Tags
+            </Button>
           </div>
         ) : null}
-        {error ? (
-          <Banner tone="failure" action={error.retryable ? { label: "Try again", onClick: () => setAttempt(n => n + 1) } : undefined}>
-            {error.text}
+        {activeError ? (
+          <Banner tone="failure" action={activeError.retryable ? { label: "Try again", onClick: () => setAttempt(n => n + 1) } : undefined}>
+            {activeError.text}
           </Banner>
         ) : null}
         <p class="visually-hidden" role="status">{announcedPartial}</p>
@@ -999,6 +1248,9 @@ export function Find() {
                 {foundPartial && group.id === firstAtomGroupId ? (
                   <p class="section-note" aria-hidden="true">{PARTIAL_NOTE}</p>
                 ) : null}
+                {group.id === "tag-notes" && tagSettled && !tagBusy && !tagError && tagNotesCommon ? (
+                  <p class="section-note">{TAG_COMMON_NOTE}</p>
+                ) : null}
                 <ul class="list" role="presentation">
                   {group.entries.map(({ item, index }) => (
                     <Row
@@ -1009,7 +1261,13 @@ export function Find() {
                       detail={item.detail}
                       below={item.below}
                       icon={item.icon}
-                      end={shortcutNode(item.shortcut)}
+                      end={
+                        item.group === "tags" ? (
+                          <span class="find-tag-count">{tagCountByKey.get(item.key) ?? 0}</span>
+                        ) : (
+                          shortcutNode(item.shortcut)
+                        )
+                      }
                       state={index === safeActive ? "focus" : undefined}
                       onClick={() => choose(item)}
                     />
@@ -1018,10 +1276,19 @@ export function Find() {
               </Section>
             ))}
           </div>
-          {busy || (trimmed !== "" && !commandsLoaded) ? (
+          {activeBusy || (trimmed !== "" && !tagMode && !commandsLoaded) ? (
             <Waiting label={commandOnly ? "Loading" : "Searching"} />
           ) : null}
-          {!busy && commandsLoaded && !error && trimmed !== "" && items.length === 0 && !insideMore ? (
+          {tagMode && tagSettled && !tagBusy && !tagError && items.length === 0 ? (
+            <Empty>
+              {selectedTag !== null
+                ? "No notes have this tag."
+                : tagInput === ""
+                  ? "No tags yet."
+                  : <>Nothing matches “<bdi dir="auto">{plainShown(trimmed)}</bdi>”.</>}
+            </Empty>
+          ) : null}
+          {!tagMode && !busy && commandsLoaded && !error && trimmed !== "" && items.length === 0 && !insideMore ? (
             <Empty>
               {!commandOnly && meaningKnownOn && meaningPending
                 ? MEANING_WAITING_TEXT
@@ -1029,13 +1296,19 @@ export function Find() {
             </Empty>
           ) : null}
         </div>
-        {!busy && trimmed === "" && snapshot.showShortcuts ? (
-          <p class="find-hint">Type &gt; for commands</p>
+        {!activeBusy && trimmed === "" && snapshot.showShortcuts ? (
+          <p class="find-hint">Type &gt; for commands, # for tags</p>
         ) : null}
-        {!busy && snapshot.showShortcuts && items.length > 0 && safeActive < 0 ? (
+        {!activeBusy && !tagMode && snapshot.showShortcuts && items.length > 0 && safeActive < 0 ? (
           <p class="find-hint" role="status">Press ↓ to choose, then Enter.</p>
         ) : null}
-        {!busy && !commandOnly && !atomsHeld && (more || insideMore) ? (
+        {tagMode && selectedTag === null && tagSettled && !tagBusy && !tagError && tagListMore ? (
+          <p class="find-hint" role="status">{TAG_MORE_NOTE}</p>
+        ) : null}
+        {tagMode && selectedTag !== null && tagSettled && !tagBusy && !tagError && tagNotesMore ? (
+          <p class="find-hint" role="status">{TAG_NOTES_MORE_NOTE}</p>
+        ) : null}
+        {!tagMode && !busy && !commandOnly && !atomsHeld && (more || insideMore) ? (
           <p class="find-hint" role="status">
             {foundPartial || (foundAtoms.length === 0 && !insideMore)
               ? "There may be more. Try other words."

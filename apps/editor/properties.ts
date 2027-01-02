@@ -47,6 +47,7 @@ export interface PropertyEntry {
   key: string;
   label: string;
   labelQuiet?: boolean;
+  rawTags?: string | readonly unknown[];
   value: PropertyValue;
 }
 
@@ -961,10 +962,15 @@ export function extractProperties(
     if (DANGEROUS_KEYS.has(fieldKey) || emitted.has(fieldKey)) return;
     emitted.add(fieldKey);
     const quiet = isBlankOrInvisibleName(labelSource);
+    const rawTags =
+      fieldKey === "tags" && (typeof fields[fieldKey] === "string" || Array.isArray(fields[fieldKey]))
+        ? (fields[fieldKey] as string | readonly unknown[])
+        : undefined;
     out.push({
       key: fieldKey,
       label: quiet ? "(no name)" : plainPropertyText(labelSource),
       ...(quiet ? { labelQuiet: true } : {}),
+      ...(rawTags !== undefined ? { rawTags } : {}),
       value: classifyPropertyValue(
         fields[fieldKey],
         {
@@ -1027,4 +1033,117 @@ export function shownValue(value: unknown, opts?: PropertyFormatOptions): string
     return size === 1 ? "1 field" : `${size} fields`;
   }
   return plainValue(value as string | number | boolean | null, opts);
+}
+
+const FORBIDDEN_TAG_RE =
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]|[\u{E0000}-\u{E007F}]/u;
+const COMBINING_MARK_RE = /\p{M}/u;
+const TAG_MAX_UTF8_BYTES = 64;
+const TAG_MAX_CONSECUTIVE_MARKS = 30;
+const TAG_MAX_TOTAL_MARKS = 64;
+const TAGS_PER_NOTE_MAX = 32;
+
+/** Pure UTF-8 byte count with zero imports (matches TextEncoder byte length for well-formed strings). */
+export function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+/**
+ * Validates and normalizes a tag chip value with the exact rules used by `src/kernel/tags.ts`.
+ * Returns the display string, or `null` when invalid.
+ */
+export function tagChipValue(raw: string): string | null {
+  if (!raw.isWellFormed() || FORBIDDEN_TAG_RE.test(raw)) return null;
+  let cleaned = raw.trim();
+  if (cleaned.startsWith("#")) cleaned = cleaned.slice(1).trim();
+  if (cleaned === "") return null;
+  const display = cleaned.normalize("NFC");
+  if (display === "" || FORBIDDEN_TAG_RE.test(display)) return null;
+  let runMarks = 0;
+  let totalMarks = 0;
+  for (const ch of display) {
+    if (COMBINING_MARK_RE.test(ch)) {
+      runMarks++;
+      totalMarks++;
+      if (runMarks > TAG_MAX_CONSECUTIVE_MARKS || totalMarks > TAG_MAX_TOTAL_MARKS) return null;
+    } else {
+      runMarks = 0;
+    }
+  }
+  const len = utf8ByteLength(display);
+  if (len < 1 || len > TAG_MAX_UTF8_BYTES) return null;
+  return display;
+}
+
+/** True when a property entry is `tags`. */
+export function isTagsPropertyEntry(entry: PropertyEntry): boolean {
+  return entry.key === "tags";
+}
+
+export interface TagChipItem {
+  text: string;
+  tag: string | null;
+  item?: PropertyScalarItem;
+}
+
+/**
+ * Extracts chip entries for a `tags` property (list of scalars without comma-splitting, or single
+ * comma-separated text string matching `src/kernel/tags.ts`). Returns `null` when not a `tags`
+ * property or when no valid tag exists (falling back to normal rendering).
+ */
+export function extractTagChipItems(entry: PropertyEntry): TagChipItem[] | null {
+  if (!isTagsPropertyEntry(entry)) return null;
+  const val = entry.value;
+  if (val.kind === "list") {
+    if (val.items.length === 0) return null;
+    const rawArr = Array.isArray(entry.rawTags) && entry.rawTags.length === val.items.length ? entry.rawTags : null;
+    let validCount = 0;
+    const out: TagChipItem[] = val.items.map((item, idx) => {
+      if (item.kind !== "text") return { text: item.text, tag: null, item };
+      const raw = rawArr !== null ? (typeof rawArr[idx] === "string" ? rawArr[idx] : null) : item.text;
+      const tag = raw !== null && validCount < TAGS_PER_NOTE_MAX ? tagChipValue(raw) : null;
+      if (tag !== null) {
+        validCount++;
+        return { text: tag, tag, item };
+      }
+      return { text: rawArr !== null ? item.text : plainPropertyText(item.text), tag: null, item };
+    });
+    return validCount > 0 ? out : null;
+  }
+  if (val.kind === "text") {
+    const rawStr = typeof entry.rawTags === "string" ? entry.rawTags : val.text;
+    const parts = rawStr.split(",");
+    const out: TagChipItem[] = [];
+    let validCount = 0;
+    for (const part of parts) {
+      if (part === "" || (/^\s*$/u.test(part) && !FORBIDDEN_TAG_RE.test(part))) continue;
+      const tag = validCount < TAGS_PER_NOTE_MAX ? tagChipValue(part) : null;
+      if (tag !== null) {
+        validCount++;
+        out.push({ text: tag, tag });
+        continue;
+      }
+      const escaped = plainPropertyText(part.replace(/^[ \t]+|[ \t]+$/g, ""));
+      if (escaped !== "") out.push({ text: escaped, tag: null });
+    }
+    return validCount > 0 ? out : null;
+  }
+  return null;
 }
