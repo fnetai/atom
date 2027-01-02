@@ -1,3 +1,0 @@
-- Read up to 256 frontmatter `queries:` entries (up to 32 KiB UTF-8, in listed order) in the words arm of `query` at `low` certainty without returning frontmatter text, while keeping the first 24 entries embedded for meaning search (`SM15`).
-- Advise MCP agents creating Markdown notes to place the most important `queries` first (`MC9`).
-- Upgrade uncalibrated beta.14 stores missing `door_mid` to `null` and run the same-`gen` `recheck:` pass with zero model calls, and use `\u{10FFFF}` for prefix upper bounds in `query` word scans.

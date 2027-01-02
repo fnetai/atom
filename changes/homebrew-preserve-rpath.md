@@ -1,2 +1,0 @@
-- Keep `@rpath` intact on the bundled macOS vector library in the Homebrew formula so `brew install` neither fails rewriting its header nor re-signs it.
-- Unpack the Linux native vector library into the shared `<dataDir>/native` cache folder so `avioos uninstall` removes it even when profile data is kept, and also removes the copy an earlier beta kept in the profile folder.
