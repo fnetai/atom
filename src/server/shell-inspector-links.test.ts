@@ -419,15 +419,23 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
     expect(await p.evaluate<number>(`window.__linksMode.reqs.filter(r => r.op === "links").length`)).toBeGreaterThanOrEqual(2);
 
     // Double 429 shows quiet "Could not load links." + "Try again", zero failure banner, then recovers.
-    await p.evaluate(`window.__linksMode = { kind: "status-count", status: 429, failFirst: 2, retryAfter: "0", counts: {}, reqs: [] }`);
+    // Every answer stays 429 until the press: the reader frame asks the same `/links` address whenever it is ready,
+    // so a count of failures shared with it could let Info's retry through.
+    await p.evaluate(`window.__linksMode = { kind: "status", status: 429, retryAfter: "0", reqs: [] }`);
     expect(await clickWhen(p, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await p.until(`document.querySelector(".inspector") === null`)).toBe(true);
     expect(await clickWhen(p, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await p.until(`document.querySelector(".inspector-links .links-status-text")?.textContent?.trim() === "Could not load links."`, 5000)).toBe(true);
     expect(await p.evaluate<boolean>(`document.querySelector(".inspector .banner.failure") === null`)).toBe(true);
+    // One silent retry per slot and no more.
+    expect(await p.evaluate<Record<string, number>>(`(() => {
+      const c = { replacedBy: 0, backlinks: 0, related: 0 };
+      for (const r of window.__linksMode.reqs) if (r.op in c) c[r.op]++;
+      return c;
+    })()`)).toEqual({ replacedBy: 2, backlinks: 2, related: 2 });
+    await resetFetchMode(p);
     expect(await clickWhen(p, `document.querySelector(".inspector-links .links-status-row button")`)).toBe(true);
     expect(await p.until(`document.querySelectorAll(".inspector-links section").length === 3`, 5000)).toBe(true);
-    await resetFetchMode(p);
   }, 60_000);
 
   test("sections show 5 rows, zero counts, Show all/fewer + focus move, parent disambiguation, beyond=true, dedupe, and trigger labels", async () => {
